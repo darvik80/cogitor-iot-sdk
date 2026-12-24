@@ -1,0 +1,66 @@
+find_package(Threads REQUIRED)
+
+# ---- Header self-containment checks ---------------------------------------
+set(COGITOR_HDR_CHECK_DIR "${CMAKE_CURRENT_BINARY_DIR}/header_checks")
+file(MAKE_DIRECTORY "${COGITOR_HDR_CHECK_DIR}")
+
+function(cogitor_make_header_checks out_var include_root prefix)
+    set(srcs "")
+    foreach(hdr IN LISTS ARGN)
+        file(RELATIVE_PATH rel "${include_root}" "${hdr}")
+        string(REGEX REPLACE "[^A-Za-z0-9]" "_" sym "${prefix}${rel}")
+        set(src "${COGITOR_HDR_CHECK_DIR}/check_${sym}.cpp")
+        file(WRITE "${src}" "#include \"${rel}\"\n")
+        list(APPEND srcs "${src}")
+    endforeach()
+    set(${out_var} "${srcs}" PARENT_SCOPE)
+endfunction()
+
+file(GLOB_RECURSE COGITOR_PUBLIC_HEADERS
+    "${CMAKE_SOURCE_DIR}/include/cogitor/*.hpp")
+cogitor_make_header_checks(COGITOR_HDR_CHECK_SOURCES
+    "${CMAKE_SOURCE_DIR}/include" "" ${COGITOR_PUBLIC_HEADERS})
+
+file(GLOB_RECURSE COGITOR_HOST_HEADERS
+    "${CMAKE_SOURCE_DIR}/ports/host/include/cogitor/*.hpp")
+cogitor_make_header_checks(COGITOR_HOST_HDR_CHECK_SOURCES
+    "${CMAKE_SOURCE_DIR}/ports/host/include" "host_" ${COGITOR_HOST_HEADERS})
+
+# ---- Host (desktop) port tests --------------------------------------------
+add_executable(cogitor_tests
+    test_main.cpp
+    test_core.cpp
+    test_loop.cpp
+    test_json.cpp
+    test_host.cpp
+    ${COGITOR_HDR_CHECK_SOURCES}
+    ${COGITOR_HOST_HDR_CHECK_SOURCES})
+target_link_libraries(cogitor_tests PRIVATE
+    cogitor::app
+    cogitor::port_host
+    Threads::Threads)
+cogitor_configure_target(cogitor_tests)
+add_test(NAME cogitor_tests COMMAND cogitor_tests)
+
+# ---- Linux (Debian/Ubuntu/Raspberry Pi OS) port tests ----------------------
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    file(GLOB_RECURSE COGITOR_LINUX_HEADERS
+        "${CMAKE_SOURCE_DIR}/ports/linux/include/cogitor/*.hpp")
+    cogitor_make_header_checks(COGITOR_LINUX_HDR_CHECK_SOURCES
+        "${CMAKE_SOURCE_DIR}/ports/linux/include" "linux_" ${COGITOR_LINUX_HEADERS})
+
+    add_executable(cogitor_tests_linux
+        test_main_linux.cpp
+        test_core.cpp
+        test_loop.cpp
+        test_json.cpp
+        test_linux.cpp
+        ${COGITOR_HDR_CHECK_SOURCES}
+        ${COGITOR_LINUX_HDR_CHECK_SOURCES})
+    target_link_libraries(cogitor_tests_linux PRIVATE
+        cogitor::app
+        cogitor::port_linux
+        Threads::Threads)
+    cogitor_configure_target(cogitor_tests_linux)
+    add_test(NAME cogitor_tests_linux COMMAND cogitor_tests_linux)
+endif()
