@@ -6,6 +6,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(COGITOR_BUILD_TESTS "Build host tests" ON)
+option(COGITOR_PORT_HOST "Build the desktop host HAL port" ON)
+option(COGITOR_PORT_STM32 "Build the STM32 HAL port (bare-metal or FreeRTOS)" OFF)
 
 # ---- Memory budget configuration: single source of truth ----------------
 set(COGITOR_LOOP_MAX_TIMERS 8 CACHE STRING "Max active Loop timers")
@@ -69,12 +71,17 @@ add_library(cogitor::app ALIAS cogitor_app)
 target_link_libraries(cogitor_app INTERFACE cogitor::iot)
 
 # ---- ports --------------------------------------------------------------
-add_subdirectory(ports/host)
+if(COGITOR_PORT_HOST)
+    add_subdirectory(ports/host)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_subdirectory(ports/linux)
 endif()
+if(COGITOR_PORT_STM32)
+    add_subdirectory(ports/stm32)
+endif()
 
-if(COGITOR_BUILD_TESTS)
+if(COGITOR_BUILD_TESTS AND COGITOR_PORT_HOST)
     enable_testing()
     add_subdirectory(tests)
 endif()

@@ -1,0 +1,220 @@
+#include "cogitor/hal/esp32.hpp"
+
+#include <cerrno>
+#include <climits>
+#include <cstdlib>
+#include <cstring>
+#include <sys/select.h>
+#include <sys/time.h>
+
+#include "esp_tls.h"
+
+namespace cogitor::hal::esp32 {
+
+namespace {
+
+// 1 = ready, 0 = timeout, -1 = error; retries on EINTR.
+int wait_fd(int fd, uint32_t timeout_ms) noexcept
+{
+    for (;;) {
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(fd, &set);
+        timeval tv{};
+        tv.tv_sec = static_cast<time_t>(timeout_ms / 1000u);
+        tv.tv_usec = static_cast<suseconds_t>((timeout_ms % 1000u) * 1000u);
+        const int rc = ::select(fd + 1, &set, nullptr, nullptr, &tv);
+        if (rc > 0) {
+            return 1;
+        }
+        if (rc == 0) {
+            return 0;
+        }
+        if (errno != EINTR) {
+            return -1;
+        }
+    }
+}
+
+void copy_cstr(char* dst, size_t dst_size, std::string_view src) noexcept
+{
+    const size_t n = src.size() < dst_size - 1 ? src.size() : dst_size - 1;
+    for (size_t i = 0; i < n; ++i) {
+        dst[i] = src[i];
+    }
+    dst[n] = '\0';
+}
+
+} // namespace
+
+TlsStream::~TlsStream()
+{
+    close();
+}
+
+Status TlsStream::configure(const TlsConfig& cfg) noexcept
+{
+    if (cfg.sni.size() >= 128) {
+        return Status::InvalidArg;
+    }
+    if (cfg.auth == TlsConfig::Auth::Ca) {
+        if (cfg.ca_pem.empty() || cfg.ca_pem.size() >= 0xFFFFFFFFu) {
+            return Status::InvalidArg;
+        }
+    } else {
+#if defined(CONFIG_ESP_TLS_PSK_VERIFICATION)
+        if (cfg.psk.empty() || cfg.psk_identity.empty() || cfg.psk_identity.size() >= 128) {
+            return Status::InvalidArg;
+        }
+#else
+        return Status::Unsupported;
+#endif
+    }
+    close();
+    cfg_ = cfg;
+    configured_ = true;
+    return Status::Ok;
+}
+
+Status TlsStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms)
+{
+    close();
+    if (host.empty() || !configured_ || host.size() > static_cast<size_t>(INT_MAX)) {
+        return Status::InvalidArg;
+    }
+
+    esp_tls_cfg_t tls_cfg{};
+    if (timeout_ms == 0u) {
+        tls_cfg.timeout_ms = 10000;
+    } else if (timeout_ms > static_cast<uint32_t>(INT_MAX)) {
+        tls_cfg.timeout_ms = INT_MAX;
+    } else {
+        tls_cfg.timeout_ms = static_cast<int>(timeout_ms);
+    }
+
+    char sni_buf[128] = {};
+    if (!cfg_.sni.empty()) {
+        copy_cstr(sni_buf, sizeof(sni_buf), cfg_.sni);
+        tls_cfg.common_name = sni_buf;
+    }
+
+    char* ca_buf = nullptr;
+#if defined(CONFIG_ESP_TLS_PSK_VERIFICATION)
+    char psk_id_buf[128] = {};
+    psk_hint_key_t psk_cfg{};
+#endif
+
+    if (cfg_.auth == TlsConfig::Auth::Ca) {
+        const size_t len = cfg_.ca_pem.size();
+        ca_buf = static_cast<char*>(std::malloc(len + 1));
+        if (ca_buf == nullptr) {
+            return Status::NoMem;
+        }
+        for (size_t i = 0; i < len; ++i) {
+            ca_buf[i] = cfg_.ca_pem[i];
+        }
+        ca_buf[len] = '\0';
+        tls_cfg.cacert_pem_buf = reinterpret_cast<const unsigned char*>(ca_buf);
+        tls_cfg.cacert_pem_bytes = static_cast<unsigned int>(len + 1);
+    } else {
+#if defined(CONFIG_ESP_TLS_PSK_VERIFICATION)
+        copy_cstr(psk_id_buf, sizeof(psk_id_buf), cfg_.psk_identity);
+        psk_cfg.key = cfg_.psk.data();
+        psk_cfg.key_size = cfg_.psk.size();
+        psk_cfg.hint = psk_id_buf;
+        tls_cfg.psk_hint_key = &psk_cfg;
+#else
+        return Status::Unsupported;
+#endif
+    }
+
+    esp_tls_t* const tls = esp_tls_init();
+    if (tls == nullptr) {
+        std::free(ca_buf);
+        return Status::NoMem;
+    }
+
+    const int rc = esp_tls_conn_new_sync(host.data(), static_cast<int>(host.size()),
+                                         static_cast<int>(port), &tls_cfg, tls);
+    std::free(ca_buf);
+    if (rc != 1) {
+        esp_tls_conn_destroy(tls);
+        return Status::IoError;
+    }
+    tls_ = tls;
+    return Status::Ok;
+}
+
+void TlsStream::close() noexcept
+{
+    if (tls_ != nullptr) {
+        esp_tls_conn_destroy(static_cast<esp_tls_t*>(tls_));
+        tls_ = nullptr;
+    }
+}
+
+bool TlsStream::is_open() const noexcept
+{
+    return tls_ != nullptr;
+}
+
+Result<size_t> TlsStream::read(std::span<uint8_t> dst, uint32_t timeout_ms)
+{
+    if (tls_ == nullptr) {
+        return Status::Closed;
+    }
+    if (dst.empty()) {
+        return size_t{0};
+    }
+    esp_tls_t* const tls = static_cast<esp_tls_t*>(tls_);
+    if (esp_tls_get_bytes_avail(tls) <= 0) {
+        int fd = -1;
+        if (esp_tls_get_conn_sockfd(tls, &fd) != ESP_OK || fd < 0) {
+            close();
+            return Status::IoError;
+        }
+        const int ready = wait_fd(fd, timeout_ms);
+        if (ready == 0) {
+            return size_t{0};
+        }
+        if (ready < 0) {
+            return Status::IoError;
+        }
+    }
+    const ssize_t n = esp_tls_conn_read(tls, dst.data(), dst.size());
+    if (n > 0) {
+        return static_cast<size_t>(n);
+    }
+    if (n == 0) {
+        close();
+        return Status::Closed;
+    }
+    close();
+    return Status::IoError;
+}
+
+bool TlsStream::write(std::span<const uint8_t> head, std::span<const uint8_t> tail)
+{
+    if (tls_ == nullptr) {
+        return false;
+    }
+    esp_tls_t* const tls = static_cast<esp_tls_t*>(tls_);
+    auto send_all = [&](std::span<const uint8_t> part) -> bool {
+        while (!part.empty()) {
+            const ssize_t n = esp_tls_conn_write(tls, part.data(), part.size());
+            if (n > 0) {
+                part = part.subspan(static_cast<size_t>(n));
+                continue;
+            }
+            return false;
+        }
+        return true;
+    };
+    if (send_all(head) && send_all(tail)) {
+        return true;
+    }
+    close();
+    return false;
+}
+
+} // namespace cogitor::hal::esp32

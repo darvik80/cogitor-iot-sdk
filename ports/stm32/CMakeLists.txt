@@ -1,0 +1,58 @@
+set(COGITOR_STM32_MCU "H743" CACHE STRING "STM32 family to build: H743 or F407")
+set(COGITOR_STM32_CMSIS_INCLUDE_DIRS "" CACHE STRING
+    "Semicolon-separated include dirs providing the CMSIS device header (stm32h743xx.h / stm32f4xx.h)")
+option(COGITOR_STM32_FREERTOS "Use FreeRTOS kernel ticks/notifications for Loop hooks" OFF)
+set(COGITOR_FREERTOS_INCLUDE_DIRS "" CACHE STRING
+    "FreeRTOS include dirs: kernel include plus portable/<port> (required with COGITOR_STM32_FREERTOS=ON)")
+option(COGITOR_STM32_LWIP_SOCKETS "Compile lwIP socket TcpStream and net_up/net_ip" OFF)
+set(COGITOR_STM32_LWIP_INCLUDE_DIRS "" CACHE STRING
+    "lwIP include dirs (core include, arch, lwipopts.h) required with COGITOR_STM32_LWIP_SOCKETS=ON")
+
+if(NOT COGITOR_STM32_CMSIS_INCLUDE_DIRS)
+    message(FATAL_ERROR "COGITOR_STM32_CMSIS_INCLUDE_DIRS is required for ports/stm32")
+endif()
+
+set(_cogitor_stm32_sources
+    src/loop_hooks.cpp
+    src/system.cpp
+    src/gpio.cpp
+    src/uart.cpp)
+
+if(COGITOR_STM32_LWIP_SOCKETS)
+    if(NOT COGITOR_STM32_LWIP_INCLUDE_DIRS)
+        message(FATAL_ERROR "COGITOR_STM32_LWIP_INCLUDE_DIRS is required with COGITOR_STM32_LWIP_SOCKETS=ON")
+    endif()
+    list(APPEND _cogitor_stm32_sources src/lwip_net.cpp src/lwip_stream.cpp)
+else()
+    list(APPEND _cogitor_stm32_sources src/net_stub.cpp)
+endif()
+
+add_library(cogitor_port_stm32 STATIC ${_cogitor_stm32_sources})
+add_library(cogitor::port_stm32 ALIAS cogitor_port_stm32)
+target_include_directories(cogitor_port_stm32 PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_link_libraries(cogitor_port_stm32 PUBLIC cogitor::hal)
+target_compile_options(cogitor_port_stm32 PRIVATE ${COGITOR_EMBEDDED_FLAGS})
+target_include_directories(cogitor_port_stm32 SYSTEM PRIVATE ${COGITOR_STM32_CMSIS_INCLUDE_DIRS})
+
+if(COGITOR_STM32_MCU STREQUAL "H743")
+    target_compile_definitions(cogitor_port_stm32 PRIVATE STM32H743xx)
+elseif(COGITOR_STM32_MCU STREQUAL "F407")
+    target_compile_definitions(cogitor_port_stm32 PRIVATE STM32F4XX)
+else()
+    message(FATAL_ERROR "Unsupported COGITOR_STM32_MCU='${COGITOR_STM32_MCU}' (expected H743 or F407)")
+endif()
+
+if(COGITOR_STM32_FREERTOS)
+    if(NOT COGITOR_FREERTOS_INCLUDE_DIRS)
+        message(FATAL_ERROR "COGITOR_FREERTOS_INCLUDE_DIRS is required with COGITOR_STM32_FREERTOS=ON")
+    endif()
+    target_compile_definitions(cogitor_port_stm32 PRIVATE COGITOR_STM32_USE_FREERTOS=1)
+    target_include_directories(cogitor_port_stm32 SYSTEM PRIVATE ${COGITOR_FREERTOS_INCLUDE_DIRS})
+endif()
+
+if(COGITOR_STM32_LWIP_SOCKETS)
+    target_include_directories(cogitor_port_stm32 SYSTEM PRIVATE ${COGITOR_STM32_LWIP_INCLUDE_DIRS})
+endif()
+
+cogitor_configure_target(cogitor_port_stm32)

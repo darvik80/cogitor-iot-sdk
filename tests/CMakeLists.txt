@@ -26,6 +26,16 @@ file(GLOB_RECURSE COGITOR_HOST_HEADERS
 cogitor_make_header_checks(COGITOR_HOST_HDR_CHECK_SOURCES
     "${CMAKE_SOURCE_DIR}/ports/host/include" "host_" ${COGITOR_HOST_HEADERS})
 
+# Embedded port headers are self-contained and host-compilable, so validate them here too.
+set(COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES "")
+foreach(port IN ITEMS stm32 esp32)
+    file(GLOB_RECURSE port_headers
+        "${CMAKE_SOURCE_DIR}/ports/${port}/include/cogitor/*.hpp")
+    cogitor_make_header_checks(port_hdr_sources
+        "${CMAKE_SOURCE_DIR}/ports/${port}/include" "${port}_" ${port_headers})
+    list(APPEND COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES ${port_hdr_sources})
+endforeach()
+
 # ---- Host (desktop) port tests --------------------------------------------
 add_executable(cogitor_tests
     test_main.cpp
@@ -34,7 +44,11 @@ add_executable(cogitor_tests
     test_json.cpp
     test_host.cpp
     ${COGITOR_HDR_CHECK_SOURCES}
-    ${COGITOR_HOST_HDR_CHECK_SOURCES})
+    ${COGITOR_HOST_HDR_CHECK_SOURCES}
+    ${COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES})
+target_include_directories(cogitor_tests PRIVATE
+    "${CMAKE_SOURCE_DIR}/ports/stm32/include"
+    "${CMAKE_SOURCE_DIR}/ports/esp32/include")
 target_link_libraries(cogitor_tests PRIVATE
     cogitor::app
     cogitor::port_host
@@ -56,7 +70,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         test_json.cpp
         test_linux.cpp
         ${COGITOR_HDR_CHECK_SOURCES}
-        ${COGITOR_LINUX_HDR_CHECK_SOURCES})
+        ${COGITOR_LINUX_HDR_CHECK_SOURCES}
+        ${COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES})
+    target_include_directories(cogitor_tests_linux PRIVATE
+        "${CMAKE_SOURCE_DIR}/ports/stm32/include"
+        "${CMAKE_SOURCE_DIR}/ports/esp32/include")
     target_link_libraries(cogitor_tests_linux PRIVATE
         cogitor::app
         cogitor::port_linux
