@@ -19,6 +19,12 @@ void alicloud();
 #ifdef COGITOR_TEST_THINGSBOARD
 void thingsboard();
 #endif
+#ifdef COGITOR_TEST_HTTP
+void http();
+#endif
+#ifdef COGITOR_TEST_OTA
+void ota();
+#endif
 } // namespace tests
 
 int main()
@@ -40,6 +46,12 @@ int main()
 #endif
 #ifdef COGITOR_TEST_THINGSBOARD
     tests::thingsboard();
+#endif
+#ifdef COGITOR_TEST_HTTP
+    tests::http();
+#endif
+#ifdef COGITOR_TEST_OTA
+    tests::ota();
 #endif
     std::printf("checks=%d failures=%d\n", test::g_checks, test::g_failures);
     return test::g_failures == 0 ? 0 : 1;

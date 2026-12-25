@@ -6,10 +6,35 @@ set(_cogitor_fs_defs "")
 
 option(COGITOR_FS_SPIFFS "Build the SPIFFS filesystem backend on ESP32" ON)
 option(COGITOR_FS_LITTLEFS "Build the LittleFS filesystem backend on ESP32" OFF)
+option(COGITOR_EXTRA_HTTP "Build the optional native HTTP/1.1 client/server extra on ESP32" ON)
+option(COGITOR_EXTRA_OTA "Build the optional OTA update extra on ESP32" ON)
 set(COGITOR_FS_SPIFFS_DIR "$ENV{IDF_PATH}/components/spiffs/spiffs/src"
     CACHE PATH "SPIFFS source directory containing spiffs_nucleus.c")
 set(COGITOR_FS_LITTLEFS_DIR "" CACHE PATH
     "littlefs source directory containing lfs.c")
+
+set(_cogitor_http_srcs "")
+if(COGITOR_EXTRA_HTTP)
+    set(_cogitor_http_srcs
+        "../../../src/http/headers.cpp"
+        "../../../src/http/connection.cpp"
+        "../../../src/http/message.cpp"
+        "../../../src/http/client.cpp"
+        "../../../src/http/server.cpp")
+endif()
+
+set(_cogitor_ota_srcs "")
+set(_cogitor_ota_defs "")
+if(COGITOR_EXTRA_OTA)
+    set(_cogitor_ota_srcs
+        "../../../src/ota/manifest.cpp"
+        "../../../src/ota/target.cpp"
+        "../../../src/ota/updater.cpp")
+    if(COGITOR_EXTRA_HTTP)
+        list(APPEND _cogitor_ota_srcs "../../../src/ota/http_downloader.cpp")
+        list(APPEND _cogitor_ota_defs COGITOR_OTA_HAVE_HTTP=1)
+    endif()
+endif()
 
 if(COGITOR_FS_LITTLEFS)
     if(NOT COGITOR_FS_LITTLEFS_DIR OR NOT EXISTS "${COGITOR_FS_LITTLEFS_DIR}/lfs.c" OR NOT EXISTS "${COGITOR_FS_LITTLEFS_DIR}/lfs_util.c")
@@ -75,6 +100,8 @@ idf_component_register(
         "../src/encoder.cpp"
         "../src/sdio.cpp"
         ${_cogitor_fs_srcs}
+        ${_cogitor_http_srcs}
+        ${_cogitor_ota_srcs}
     INCLUDE_DIRS
         "../include"
         "../../../include"
@@ -108,6 +135,9 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-threadsafe-statics>)
 if(_cogitor_fs_defs)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC ${_cogitor_fs_defs})
+endif()
+if(_cogitor_ota_defs)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC ${_cogitor_ota_defs})
 endif()
 
 idf_component_get_property(mbedtls_lib mbedtls COMPONENT_LIB)

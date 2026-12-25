@@ -45,12 +45,20 @@ public:
     Status request_attributes(bool reported_all, bool desired_all,
                               QoS qos = QoS::AtLeastOnce);
     Status request_ntp(int64_t device_send_ms, QoS qos = QoS::AtLeastOnce);
+    Status ota_version(std::string_view version, std::string_view module = "main",
+                       QoS qos = QoS::AtLeastOnce);
+    Status ota_query(std::string_view module = "main", std::string_view version = {},
+                     QoS qos = QoS::AtLeastOnce);
+    Status ota_progress(std::string_view module, int step, std::string_view desc = {},
+                        QoS qos = QoS::AtLeastOnce);
 
     Status register_rpc(std::string_view method, RpcHandler handler) noexcept;
 
     function_ref<void(std::string_view json)> on_attribute_update{};
     function_ref<void(std::string_view request_id, std::string_view json)> on_attribute_response{};
     function_ref<void(const NtpResult&)> on_ntp_response{};
+    function_ref<void(std::string_view json)> on_ota_update{};
+    function_ref<void(std::string_view json)> on_ota_cancel{};
     function_ref<void()> on_online{};
     function_ref<void()> on_offline{};
 

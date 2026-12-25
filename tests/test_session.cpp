@@ -116,8 +116,11 @@ struct SessObs {
     int attr_updates = 0;
     int attr_responses = 0;
     int ntp_responses = 0;
+    int ota_updates = 0;
+    int ota_cancels = 0;
     int handler_calls = 0;
     std::string last_json;
+    std::string last_ota;
     std::string last_id;
     std::string last_params;
     iot::NtpResult ntp{};
@@ -161,6 +164,23 @@ void sess_ntp(const iot::NtpResult& result)
     if (g_sess != nullptr) {
         ++g_sess->ntp_responses;
         g_sess->ntp = result;
+    }
+}
+
+void sess_ota_update(std::string_view json)
+{
+    if (g_sess != nullptr) {
+        ++g_sess->ota_updates;
+        g_sess->last_ota.assign(json);
+    }
+}
+
+void sess_ota_cancel(std::string_view json)
+{
+    if (g_sess != nullptr) {
+        ++g_sess->ota_cancels;
+        g_sess->last_ota.assign(json);
+        g_sess->last_json.assign(json);
     }
 }
 
@@ -639,6 +659,107 @@ void test_incoming_rpc()
     g_sess = nullptr;
 }
 
+void test_ota()
+{
+    FakeTransport tr;
+    FakeStorage st;
+    SessObs obs;
+    g_sess = &obs;
+    {
+        iot::Session s(tr, cfg(), st);
+        s.on_ota_update = fn<&sess_ota_update>();
+        s.on_ota_cancel = fn<&sess_ota_cancel>();
+        s.start();
+
+        // Downlink OTA channels reach the callbacks unchanged; other downlink
+        // channels do not.
+        tr.emit_message(iot::Channel::OtaUpdate,
+                        "{\"version\":\"2\",\"url\":\"http://h/f\"}");
+        CHECK_EQ_INT(obs.ota_updates, 1);
+        CHECK(obs.last_ota == "{\"version\":\"2\",\"url\":\"http://h/f\"}");
+        tr.emit_message(iot::Channel::OtaCancel, "{\"module\":\"main\"}");
+        CHECK_EQ_INT(obs.ota_cancels, 1);
+        CHECK(obs.last_ota == "{\"module\":\"main\"}");
+        tr.emit_message(iot::Channel::OtaProgress, "{}");
+        tr.emit_message(iot::Channel::OtaVersion, "{}");
+        tr.emit_message(iot::Channel::Telemetry, "{}");
+        CHECK_EQ_INT(obs.ota_updates, 1);
+        CHECK_EQ_INT(obs.ota_cancels, 1);
+
+        // ota_version JSON and validation.
+        CHECK(s.ota_version("2.2.0") == Status::Ok);
+        CHECK(tr.sent.back().ch == iot::Channel::OtaVersion);
+        CHECK(tr.sent.back().json == "{\"version\":\"2.2.0\",\"module\":\"main\"}");
+        CHECK(tr.sent.back().qos == iot::QoS::AtLeastOnce);
+        CHECK(s.ota_version("2.3.0", "aux", iot::QoS::AtMostOnce) == Status::Ok);
+        CHECK(tr.sent.back().json == "{\"version\":\"2.3.0\",\"module\":\"aux\"}");
+        CHECK(tr.sent.back().qos == iot::QoS::AtMostOnce);
+        CHECK(s.ota_version("a\"b") == Status::Ok);
+        CHECK(tr.sent.back().json == "{\"version\":\"a\\\"b\",\"module\":\"main\"}");
+        CHECK(s.ota_version("", "main") == Status::InvalidArg);
+        CHECK(s.ota_version("1", "") == Status::InvalidArg);
+
+        // ota_query JSON and validation.
+        CHECK(s.ota_query() == Status::Ok);
+        CHECK(tr.sent.back().ch == iot::Channel::OtaQuery);
+        CHECK(tr.sent.back().json == "{\"module\":\"main\"}");
+        CHECK(s.ota_query("aux") == Status::Ok);
+        CHECK(tr.sent.back().json == "{\"module\":\"aux\"}");
+        CHECK(s.ota_query("main", "2.2.0") == Status::Ok);
+        CHECK(tr.sent.back().json == "{\"module\":\"main\",\"version\":\"2.2.0\"}");
+        CHECK(s.ota_query("main", "", iot::QoS::AtMostOnce) == Status::Ok);
+        CHECK(tr.sent.back().json == "{\"module\":\"main\"}");
+        CHECK(tr.sent.back().qos == iot::QoS::AtMostOnce);
+        CHECK(s.ota_query("") == Status::InvalidArg);
+
+        // ota_progress JSON, boundaries and validation.
+        CHECK(s.ota_progress("main", 0) == Status::Ok);
+        CHECK(tr.sent.back().ch == iot::Channel::OtaProgress);
+        CHECK(tr.sent.back().json == "{\"module\":\"main\",\"step\":0,\"desc\":\"\"}");
+        CHECK(tr.sent.back().qos == iot::QoS::AtLeastOnce);
+        CHECK(s.ota_progress("aux", 50, "Downloading firmware") == Status::Ok);
+        CHECK(tr.sent.back().json ==
+              "{\"module\":\"aux\",\"step\":50,\"desc\":\"Downloading firmware\"}");
+        CHECK(s.ota_progress("main", 101, "done", iot::QoS::AtMostOnce) == Status::Ok);
+        CHECK(tr.sent.back().qos == iot::QoS::AtMostOnce);
+        CHECK(s.ota_progress("main", -1, "fail") == Status::Ok);
+        CHECK(s.ota_progress("main", -4, "cancelled") == Status::Ok);
+        CHECK(s.ota_progress("main", 102, "x") == Status::InvalidArg);
+        CHECK(s.ota_progress("main", -5, "x") == Status::InvalidArg);
+        CHECK(s.ota_progress("", 0, "x") == Status::InvalidArg);
+        CHECK(s.ota_progress("main", 1, "tab\t\"q\"") == Status::Ok);
+        CHECK(tr.sent.back().json ==
+              "{\"module\":\"main\",\"step\":1,\"desc\":\"tab\\t\\\"q\\\"\"}");
+
+        // Buffer limits and send failures propagate.
+        const std::string huge(COGITOR_IOT_JSON_BUF, 'x');
+        CHECK(s.ota_version(huge) == Status::NoMem);
+        CHECK(s.ota_query(huge) == Status::NoMem);
+        CHECK(s.ota_progress(huge, 0) == Status::NoMem);
+        const std::string huge_desc(COGITOR_IOT_JSON_BUF, 'd');
+        CHECK(s.ota_progress("main", 0, huge_desc) == Status::NoMem);
+        const size_t before = tr.sent.size();
+        tr.send_status = Status::Busy;
+        CHECK(s.ota_version("1") == Status::Busy);
+        CHECK(s.ota_query() == Status::Busy);
+        CHECK(s.ota_progress("main", 0) == Status::Busy);
+        CHECK_EQ_INT(tr.sent.size(), before);
+        tr.send_status = Status::Ok;
+    }
+
+    // Missing callbacks are ignored safely.
+    g_sess = nullptr;
+    {
+        FakeTransport ft;
+        FakeStorage fs;
+        iot::Session s(ft, cfg(), fs);
+        s.start();
+        ft.emit_message(iot::Channel::OtaUpdate, "{\"version\":\"1\"}");
+        ft.emit_message(iot::Channel::OtaCancel, "{}");
+        CHECK_EQ_INT(ft.sent.size(), 0);
+    }
+}
+
 } // namespace
 
 void session()
@@ -648,6 +769,7 @@ void session()
     test_rpc_registration();
     test_incoming_attributes_and_ntp();
     test_incoming_rpc();
+    test_ota();
 }
 
 } // namespace tests

@@ -283,6 +283,73 @@ Status Session::request_ntp(int64_t device_send_ms, QoS qos)
                      std::string_view(uplink_json_, finished.value()), qos);
 }
 
+Status Session::ota_version(std::string_view version, std::string_view module, QoS qos)
+{
+    if (version.empty() || module.empty()) {
+        return Status::InvalidArg;
+    }
+    JsonWriter w(std::span<char>(uplink_json_, sizeof(uplink_json_)));
+    const bool ok = w.begin_object() &&
+                    w.key("version") && w.string(version) &&
+                    w.key("module") && w.string(module) &&
+                    w.end_object();
+    if (!ok) {
+        return w.overflowed() ? Status::NoMem : Status::InvalidArg;
+    }
+    const Result<size_t> finished = w.finish();
+    if (!finished) {
+        return finished.status();
+    }
+    return send_json(Channel::OtaVersion,
+                     std::string_view(uplink_json_, finished.value()), qos);
+}
+
+Status Session::ota_query(std::string_view module, std::string_view version, QoS qos)
+{
+    if (module.empty()) {
+        return Status::InvalidArg;
+    }
+    JsonWriter w(std::span<char>(uplink_json_, sizeof(uplink_json_)));
+    bool ok = w.begin_object() &&
+              w.key("module") && w.string(module);
+    if (ok && !version.empty()) {
+        ok = w.key("version") && w.string(version);
+    }
+    ok = ok && w.end_object();
+    if (!ok) {
+        return w.overflowed() ? Status::NoMem : Status::InvalidArg;
+    }
+    const Result<size_t> finished = w.finish();
+    if (!finished) {
+        return finished.status();
+    }
+    return send_json(Channel::OtaQuery,
+                     std::string_view(uplink_json_, finished.value()), qos);
+}
+
+Status Session::ota_progress(std::string_view module, int step,
+                             std::string_view desc, QoS qos)
+{
+    if (module.empty() || step < -4 || step > 101) {
+        return Status::InvalidArg;
+    }
+    JsonWriter w(std::span<char>(uplink_json_, sizeof(uplink_json_)));
+    const bool ok = w.begin_object() &&
+                    w.key("module") && w.string(module) &&
+                    w.key("step") && w.i64(step) &&
+                    w.key("desc") && w.string(desc) &&
+                    w.end_object();
+    if (!ok) {
+        return w.overflowed() ? Status::NoMem : Status::InvalidArg;
+    }
+    const Result<size_t> finished = w.finish();
+    if (!finished) {
+        return finished.status();
+    }
+    return send_json(Channel::OtaProgress,
+                     std::string_view(uplink_json_, finished.value()), qos);
+}
+
 Status Session::register_rpc(std::string_view method, RpcHandler handler) noexcept
 {
     if (method.empty() || method.size() > COGITOR_IOT_RPC_METHOD_MAX || !handler) {
@@ -320,6 +387,16 @@ void Session::on_transport_message(Channel ch, std::string_view json) noexcept
         break;
     case Channel::RpcRequest:
         handle_rpc_request(json);
+        break;
+    case Channel::OtaUpdate:
+        if (on_ota_update) {
+            on_ota_update(json);
+        }
+        break;
+    case Channel::OtaCancel:
+        if (on_ota_cancel) {
+            on_ota_cancel(json);
+        }
         break;
     default:
         break;

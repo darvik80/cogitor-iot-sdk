@@ -51,6 +51,20 @@ if(TARGET cogitor::adapter_thingsboard)
     list(APPEND COGITOR_ADAPTER_TEST_DEFS COGITOR_TEST_THINGSBOARD=1)
 endif()
 
+set(COGITOR_EXTRA_TEST_SOURCES "")
+set(COGITOR_EXTRA_TEST_LIBS "")
+set(COGITOR_EXTRA_TEST_DEFS "")
+if(TARGET cogitor::http)
+    list(APPEND COGITOR_EXTRA_TEST_SOURCES test_http.cpp)
+    list(APPEND COGITOR_EXTRA_TEST_LIBS cogitor::http)
+    list(APPEND COGITOR_EXTRA_TEST_DEFS COGITOR_TEST_HTTP=1)
+endif()
+if(TARGET cogitor::ota)
+    list(APPEND COGITOR_EXTRA_TEST_SOURCES test_ota.cpp)
+    list(APPEND COGITOR_EXTRA_TEST_LIBS cogitor::ota)
+    list(APPEND COGITOR_EXTRA_TEST_DEFS COGITOR_TEST_OTA=1)
+endif()
+
 # ---- Host (desktop) port tests --------------------------------------------
 add_executable(cogitor_tests
     test_main.cpp
@@ -67,6 +81,7 @@ add_executable(cogitor_tests
     test_motor.cpp
     test_fs.cpp
     ${COGITOR_ADAPTER_TEST_SOURCES}
+    ${COGITOR_EXTRA_TEST_SOURCES}
     ${COGITOR_HDR_CHECK_SOURCES}
     ${COGITOR_HOST_HDR_CHECK_SOURCES}
     ${COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES})
@@ -78,8 +93,10 @@ target_link_libraries(cogitor_tests PRIVATE
     cogitor::port_host
     cogitor::fs
     ${COGITOR_ADAPTER_TEST_LIBS}
+    ${COGITOR_EXTRA_TEST_LIBS}
     Threads::Threads)
-target_compile_definitions(cogitor_tests PRIVATE ${COGITOR_ADAPTER_TEST_DEFS})
+target_compile_definitions(cogitor_tests PRIVATE
+    ${COGITOR_ADAPTER_TEST_DEFS} ${COGITOR_EXTRA_TEST_DEFS})
 cogitor_configure_target(cogitor_tests)
 add_test(NAME cogitor_tests COMMAND cogitor_tests)
 
@@ -106,6 +123,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "${CMAKE_SOURCE_DIR}/ports/host/src/bus.cpp"
         "${CMAKE_SOURCE_DIR}/ports/host/src/block_device.cpp"
         ${COGITOR_ADAPTER_TEST_SOURCES}
+        ${COGITOR_EXTRA_TEST_SOURCES}
         ${COGITOR_HDR_CHECK_SOURCES}
         ${COGITOR_LINUX_HDR_CHECK_SOURCES}
         ${COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES})
@@ -118,9 +136,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         cogitor::port_linux
         cogitor::fs
         ${COGITOR_ADAPTER_TEST_LIBS}
+        ${COGITOR_EXTRA_TEST_LIBS}
         Threads::Threads)
     target_compile_definitions(cogitor_tests_linux PRIVATE
-        COGITOR_TEST_LINUX_PORT=1 ${COGITOR_ADAPTER_TEST_DEFS})
+        COGITOR_TEST_LINUX_PORT=1 ${COGITOR_ADAPTER_TEST_DEFS}
+        ${COGITOR_EXTRA_TEST_DEFS})
     cogitor_configure_target(cogitor_tests_linux)
     add_test(NAME cogitor_tests_linux COMMAND cogitor_tests_linux)
 endif()
