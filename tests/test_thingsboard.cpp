@@ -3,6 +3,9 @@
 #include <vector>
 
 #include "cogitor/adapters/thingsboard.hpp"
+#include "cogitor/app/iot_service.hpp"
+#include "cogitor/core/loop.hpp"
+#include "cogitor/iot/session.hpp"
 #include "cogitor/iot/transport.hpp"
 #include "fake_stream.hpp"
 #include "harness.hpp"
@@ -561,6 +564,244 @@ void test_decode()
                               std::span<char>(tiny, sizeof(tiny)), len) == Status::NoMem);
 }
 
+uint32_t tb_int_now(void*) noexcept { return test::g_fake_now; }
+
+bool tb_int_net_up() noexcept { return true; }
+
+struct TbIntObs {
+    int online = 0;
+    int offline = 0;
+    int attr_updates = 0;
+    int attr_responses = 0;
+    int rpc_calls = 0;
+    std::string last_attr;
+    std::string last_attr_id;
+    std::string last_params;
+};
+
+TbIntObs* g_tb_int = nullptr;
+
+void tb_int_online()
+{
+    if (g_tb_int != nullptr) {
+        ++g_tb_int->online;
+    }
+}
+
+void tb_int_offline()
+{
+    if (g_tb_int != nullptr) {
+        ++g_tb_int->offline;
+    }
+}
+
+void tb_int_attr_update(std::string_view json)
+{
+    if (g_tb_int != nullptr) {
+        ++g_tb_int->attr_updates;
+        g_tb_int->last_attr.assign(json);
+    }
+}
+
+void tb_int_attr_response(std::string_view id, std::string_view json)
+{
+    if (g_tb_int != nullptr) {
+        ++g_tb_int->attr_responses;
+        g_tb_int->last_attr_id.assign(id);
+        g_tb_int->last_attr.assign(json);
+    }
+}
+
+int tb_int_rpc_echo(std::string_view params, JsonWriter& w)
+{
+    if (g_tb_int != nullptr) {
+        ++g_tb_int->rpc_calls;
+        g_tb_int->last_params.assign(params);
+    }
+    w.raw("{\"echo\":1}");
+    return 0;
+}
+
+struct TbFakeStorage final : hal::Storage {
+    Result<size_t> get(std::string_view, std::span<uint8_t>) override
+    {
+        return Status::NotFound;
+    }
+    Status set(std::string_view, std::span<const uint8_t>) override { return Status::Ok; }
+    Status erase(std::string_view) override { return Status::Ok; }
+    Status commit() override { return Status::Ok; }
+};
+
+void tb_int_advance(Loop& loop, uint32_t now)
+{
+    test::g_fake_now = now;
+    (void)loop.step(now);
+}
+
+void test_iot_integration()
+{
+    test::g_fake_now = 0;
+    test::FakeStream s;
+    mqtt::Client client(s);
+    client.set_clock(&test::fake_now);
+
+    tb::Config cfg;
+    cfg.host = "tb.test";
+    cfg.port = 1883;
+    cfg.device_id = "dev1";
+    cfg.access_token = "tok1";
+    cfg.keep_alive_s = 30;
+    tb::ThingsBoardOptions topts{};
+    topts.clock = &test::fake_now;
+    topts.reconnect_min_ms = 1000;
+    topts.reconnect_max_ms = 4000;
+    tb::ThingsBoardTransport transport(client, cfg, topts);
+
+    iot::DeviceConfig dcfg{};
+    dcfg.host = "tb.test";
+    dcfg.port = 1883;
+    dcfg.device_id = "dev1";
+    dcfg.access_token = "tok1";
+    TbFakeStorage storage;
+    iot::Session session(transport, dcfg, storage);
+
+    TbIntObs obs;
+    g_tb_int = &obs;
+    session.on_online = fn<&tb_int_online>();
+    session.on_offline = fn<&tb_int_offline>();
+    session.on_attribute_update = fn<&tb_int_attr_update>();
+    session.on_attribute_response = fn<&tb_int_attr_response>();
+    CHECK(session.register_rpc("echo", fn<&tb_int_rpc_echo>()) == Status::Ok);
+
+    Loop::Hooks hooks{};
+    hooks.now_ms = &tb_int_now;
+    Loop loop(hooks);
+    app::IotServiceOptions opts{};
+    opts.poll_interval_ms = 10;
+    opts.retry_min_ms = 1000;
+    opts.retry_max_ms = 4000;
+    opts.ntp_enabled = false;
+    opts.ntp_resync_ms = 0;
+    opts.logs_enabled = false;
+    opts.metrics_interval_ms = 50;
+    opts.clock = &test::fake_now;
+    opts.epoch_clock = nullptr;
+    opts.net_up = &tb_int_net_up;
+    app::IotService svc(session, loop, opts);
+    CHECK(svc.init());
+
+    test::feed_connack(s, 0);
+    test::feed_suback(s, 1, 3);
+    CHECK(svc.start());
+    CHECK(svc.online());
+    CHECK(session.online());
+    CHECK_EQ_INT(svc.stats().connects, 1);
+    CHECK_EQ_INT(svc.stats().logs_sent, 0);
+    CHECK_EQ_INT(obs.online, 1);
+    CHECK(s.opened_host == "tb.test");
+    CHECK_EQ_INT(s.opened_port, 1883);
+    CHECK_EQ_INT(test::count_tx_type(s, 8), 1);
+    CHECK(test::tx_contains(s, "tok1"));
+    CHECK(test::tx_contains(s, "tb-dev1"));
+    CHECK(test::tx_contains(s, "v1/devices/me/attributes"));
+    CHECK(test::tx_contains(s, "v1/devices/me/attributes/response/+"));
+    CHECK(test::tx_contains(s, "v1/devices/me/rpc/request/+"));
+    CHECK(test::parse_tx_publishes(s).empty());
+
+    s.clear_tx();
+    test::feed_puback(s, 2);
+    CHECK(session.telemetry("{\"temp\":24}", iot::QoS::AtLeastOnce) == Status::Ok);
+    auto pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* tpub =
+        test::find_last_tx_publish(pubs, "v1/devices/me/telemetry");
+    CHECK(tpub != nullptr);
+    CHECK(test::tx_payload_or_empty(tpub) == "{\"temp\":24}");
+    CHECK_EQ_INT(tpub != nullptr ? tpub->qos : 0, 1);
+    CHECK(tpub != nullptr && !tpub->retain);
+
+    s.clear_tx();
+    CHECK(session.attribute_report("{\"fw\":\"1\"}", iot::QoS::AtMostOnce) == Status::Ok);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* apub =
+        test::find_last_tx_publish(pubs, "v1/devices/me/attributes");
+    CHECK(apub != nullptr);
+    CHECK(test::tx_payload_or_empty(apub) == "{\"fw\":\"1\"}");
+    CHECK_EQ_INT(apub != nullptr ? apub->qos : 0, 0);
+
+    test::feed_publish(s, "v1/devices/me/attributes", "{\"led\":true}");
+    tb_int_advance(loop, 20);
+    CHECK_EQ_INT(obs.attr_updates, 1);
+    CHECK(obs.last_attr == "{\"led\":true}");
+
+    s.clear_tx();
+    test::feed_publish(s, "v1/devices/me/rpc/request/9",
+                       "{\"method\":\"echo\",\"params\":{\"a\":1}}");
+    tb_int_advance(loop, 30);
+    CHECK_EQ_INT(obs.rpc_calls, 1);
+    CHECK(obs.last_params == "{\"a\":1}");
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* rpub =
+        test::find_last_tx_publish(pubs, "v1/devices/me/rpc/response/9");
+    CHECK(rpub != nullptr);
+    CHECK(test::tx_payload_or_empty(rpub) == "{\"echo\":1}");
+
+    s.clear_tx();
+    test::feed_puback(s, 4);
+    CHECK(session.request_attributes(true, true) == Status::Ok);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* areq =
+        test::find_last_tx_publish(pubs, "v1/devices/me/attributes/request/1");
+    CHECK(areq != nullptr);
+    const std::string_view abody = test::tx_payload_or_empty(areq);
+    CHECK(abody.find("\"clientKeys\":[\"*\"]") != std::string_view::npos);
+    CHECK(abody.find("\"sharedKeys\":[\"*\"]") != std::string_view::npos);
+    CHECK_EQ_INT(areq != nullptr ? areq->qos : 0, 1);
+    test::feed_publish(s, "v1/devices/me/attributes/response/1",
+                       "{\"client\":{\"c\":1},\"shared\":{\"s\":2}}");
+    tb_int_advance(loop, 50);
+    CHECK_EQ_INT(obs.attr_responses, 1);
+    CHECK(obs.last_attr_id == "1");
+    CHECK(obs.last_attr == "{\"id\":\"1\",\"reported\":{\"c\":1},\"desired\":{\"s\":2}}");
+    CHECK_EQ_INT(svc.stats().metrics_sent, 1);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* metric_pub =
+        test::find_last_tx_publish(pubs, "v1/devices/me/telemetry");
+    CHECK(metric_pub != nullptr);
+    const std::string_view mbody = test::tx_payload_or_empty(metric_pub);
+    CHECK(mbody.find("\"uptimeMs\":50") != std::string_view::npos);
+    CHECK(mbody.find("\"connects\":1") != std::string_view::npos);
+    CHECK(mbody.find("\"ntpSynced\":false") != std::string_view::npos);
+    CHECK(mbody.find("\"ts\"") == std::string_view::npos);
+
+    s.read_error = Status::Closed;
+    tb_int_advance(loop, 60);
+    CHECK(!svc.online());
+    CHECK_EQ_INT(svc.stats().disconnects, 1);
+    CHECK_EQ_INT(obs.offline, 1);
+
+    s.read_error = Status::Ok;
+    test::feed_connack(s, 0);
+    test::feed_suback(s, 5, 3);
+    tb_int_advance(loop, 1060);
+    CHECK(svc.online());
+    CHECK_EQ_INT(svc.stats().connects, 2);
+    CHECK_EQ_INT(svc.stats().reconnects, 1);
+    CHECK_EQ_INT(svc.stats().logs_sent, 0);
+    CHECK_EQ_INT(obs.online, 2);
+    CHECK_EQ_INT(s.open_count, 2);
+
+    svc.stop();
+    CHECK(!svc.healthy());
+    CHECK(!svc.online());
+    CHECK(!session.online());
+    CHECK_EQ_INT(svc.stats().disconnects, 1);
+    CHECK_EQ_INT(obs.offline, 2);
+    CHECK_EQ_INT(loop.active_timers(), 0);
+    CHECK(session.telemetry("{\"x\":1}") == Status::Closed);
+    CHECK_EQ_INT(test::count_tx_type(s, 14), 1);
+    g_tb_int = nullptr;
+}
+
 void test_transport()
 {
     using namespace tb;
@@ -974,6 +1215,7 @@ void thingsboard()
     test_topics();
     test_encode();
     test_decode();
+    test_iot_integration();
     test_transport();
 }
 

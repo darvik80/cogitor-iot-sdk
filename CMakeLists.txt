@@ -11,6 +11,15 @@ option(COGITOR_PORT_STM32 "Build the STM32 HAL port (bare-metal or FreeRTOS)" OF
 option(COGITOR_ENABLE_DTLS "Compile mbedTLS PSK DTLS datagram support in host/Linux ports" OFF)
 option(COGITOR_ADAPTER_ALICLOUD "Build optional Alibaba Cloud IoT (Alink) compatibility adapter" OFF)
 option(COGITOR_ADAPTER_THINGSBOARD "Build optional ThingsBoard compatibility adapter" OFF)
+option(COGITOR_NETBRIDGE_STM32 "Build the STM32 netbridge integration target" OFF)
+option(COGITOR_FS_LITTLEFS "Build the LittleFS filesystem backend" OFF)
+option(COGITOR_FS_SPIFFS "Build the SPIFFS filesystem backend" OFF)
+set(COGITOR_LITTLEFS_DIR "" CACHE PATH
+    "littlefs source directory containing lfs.c (required with COGITOR_FS_LITTLEFS=ON)")
+set(COGITOR_SPIFFS_DIR "" CACHE PATH
+    "SPIFFS source directory containing spiffs_nucleus.c (required with COGITOR_FS_SPIFFS=ON)")
+set(COGITOR_NETBRIDGE_DIR "" CACHE PATH
+    "netbridge repository root (required with COGITOR_NETBRIDGE_STM32=ON)")
 set(COGITOR_MBEDTLS_INCLUDE_DIRS "" CACHE STRING
     "Semicolon-separated mbedTLS include dirs (required with COGITOR_ENABLE_DTLS=ON)")
 set(COGITOR_MBEDTLS_LIBRARIES "" CACHE STRING
@@ -39,6 +48,14 @@ set(COGITOR_COAP_MAX_OBSERVES 8 CACHE STRING "CoAP active observes max")
 set(COGITOR_COAP_PATH_MAX 64 CACHE STRING "CoAP Uri-Path max bytes")
 set(COGITOR_COAP_QUERY_MAX 256 CACHE STRING "CoAP Uri-Query max bytes")
 set(COGITOR_COAP_BLOCKWISE_MAX 1024 CACHE STRING "CoAP assembled Block2 response max bytes")
+set(COGITOR_MOTOR_MAX_MOTORS 4 CACHE STRING "Max motors registered in MotorService")
+set(COGITOR_MOTOR_ID_MAX 16 CACHE STRING "Motor id max bytes including terminator")
+set(COGITOR_FS_PATH_MAX 128 CACHE STRING "Filesystem path max bytes including terminator")
+set(COGITOR_FS_MAX_OPEN_FILES 4 CACHE STRING "Max open files per filesystem volume")
+
+if(COGITOR_FS_LITTLEFS OR COGITOR_FS_SPIFFS)
+    enable_language(C)
+endif()
 
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/cogitor/core")
 configure_file(cmake/cogitor_config.hpp.in
@@ -100,6 +117,17 @@ target_link_libraries(cogitor_iot PUBLIC cogitor::hal cogitor::mqtt cogitor::coa
 target_compile_options(cogitor_iot PRIVATE ${COGITOR_EMBEDDED_FLAGS})
 cogitor_configure_target(cogitor_iot)
 
+add_library(cogitor_motor STATIC
+    src/motor/pid.cpp
+    src/motor/velocity_ramp.cpp
+    src/motor/dc_motor.cpp
+    src/motor/stepper_motor.cpp
+    src/motor/servo_motor.cpp)
+add_library(cogitor::motor ALIAS cogitor_motor)
+target_link_libraries(cogitor_motor PUBLIC cogitor::hal)
+target_compile_options(cogitor_motor PRIVATE ${COGITOR_EMBEDDED_FLAGS})
+cogitor_configure_target(cogitor_motor)
+
 # ---- optional compatibility adapters (outside the core SDK) --------------
 if(COGITOR_ADAPTER_ALICLOUD)
     add_library(cogitor_adapter_alicloud STATIC
@@ -119,9 +147,56 @@ if(COGITOR_ADAPTER_THINGSBOARD)
     cogitor_configure_target(cogitor_adapter_thingsboard)
 endif()
 
-add_library(cogitor_app INTERFACE)
+add_library(cogitor_app STATIC
+    src/app/iot_service.cpp
+    src/app/motor_service.cpp)
 add_library(cogitor::app ALIAS cogitor_app)
-target_link_libraries(cogitor_app INTERFACE cogitor::iot)
+target_link_libraries(cogitor_app PUBLIC cogitor::iot cogitor::motor)
+target_compile_options(cogitor_app PRIVATE ${COGITOR_EMBEDDED_FLAGS})
+cogitor_configure_target(cogitor_app)
+
+# ---- filesystem and storage ------------------------------------------------
+add_library(cogitor_fs STATIC
+    src/fs/sd_card.cpp)
+add_library(cogitor::fs ALIAS cogitor_fs)
+target_link_libraries(cogitor_fs PUBLIC cogitor::hal)
+target_compile_options(cogitor_fs PRIVATE ${COGITOR_EMBEDDED_FLAGS})
+cogitor_configure_target(cogitor_fs)
+
+if(COGITOR_FS_LITTLEFS)
+    if(NOT COGITOR_LITTLEFS_DIR OR NOT EXISTS "${COGITOR_LITTLEFS_DIR}/lfs.c" OR NOT EXISTS "${COGITOR_LITTLEFS_DIR}/lfs_util.c")
+        message(FATAL_ERROR "COGITOR_LITTLEFS_DIR must point to the upstream littlefs directory containing lfs.c and lfs_util.c")
+    endif()
+    add_library(cogitor_littlefs STATIC
+        "${COGITOR_LITTLEFS_DIR}/lfs.c"
+        "${COGITOR_LITTLEFS_DIR}/lfs_util.c")
+    target_include_directories(cogitor_littlefs PUBLIC "${COGITOR_LITTLEFS_DIR}")
+    target_compile_definitions(cogitor_littlefs PUBLIC
+        LFS_NO_MALLOC LFS_NO_ASSERT LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
+    set_target_properties(cogitor_littlefs PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_link_libraries(cogitor_fs PUBLIC cogitor_littlefs)
+    target_compile_definitions(cogitor_fs PUBLIC COGITOR_FS_HAVE_LITTLEFS=1)
+    target_sources(cogitor_fs PRIVATE src/fs/littlefs_volume.cpp)
+endif()
+
+if(COGITOR_FS_SPIFFS)
+    if(NOT COGITOR_SPIFFS_DIR OR NOT EXISTS "${COGITOR_SPIFFS_DIR}/spiffs_nucleus.c")
+        message(FATAL_ERROR "COGITOR_SPIFFS_DIR must point to the upstream SPIFFS src directory containing spiffs_nucleus.c")
+    endif()
+    add_library(cogitor_spiffs STATIC
+        "${COGITOR_SPIFFS_DIR}/spiffs_cache.c"
+        "${COGITOR_SPIFFS_DIR}/spiffs_check.c"
+        "${COGITOR_SPIFFS_DIR}/spiffs_gc.c"
+        "${COGITOR_SPIFFS_DIR}/spiffs_hydrogen.c"
+        "${COGITOR_SPIFFS_DIR}/spiffs_nucleus.c")
+    target_include_directories(cogitor_spiffs PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/fs/spiffs_config"
+        "${COGITOR_SPIFFS_DIR}")
+    set_target_properties(cogitor_spiffs PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_link_libraries(cogitor_fs PUBLIC cogitor_spiffs)
+    target_compile_definitions(cogitor_fs PUBLIC COGITOR_FS_HAVE_SPIFFS=1)
+    target_sources(cogitor_fs PRIVATE src/fs/spiffs_volume.cpp)
+endif()
 
 # ---- ports --------------------------------------------------------------
 if(COGITOR_PORT_HOST)
@@ -132,6 +207,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 if(COGITOR_PORT_STM32)
     add_subdirectory(ports/stm32)
+endif()
+if(COGITOR_NETBRIDGE_STM32)
+    add_subdirectory(integrations/netbridge/stm32)
 endif()
 
 if(COGITOR_BUILD_TESTS AND COGITOR_PORT_HOST)

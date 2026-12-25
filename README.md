@@ -1,0 +1,74 @@
+# Cogitor IoT SDK
+
+Встраиваемый C++20 SDK для устройств Cogitor IoT: единый протокол Cogitor IoT v1 поверх MQTT 5 и CoAP/DTLS-PSK, транспортно-независимая сессия, сервисный слой, управление моторами, файловые системы LittleFS/SPIFFS поверх flash и SD-карт, порты host/Linux/STM32/ESP32 и интеграция с netbridge. Совместимые адаптеры AliCloud Alink и ThingsBoard подключаются опционально и не входят в ядро SDK.
+
+```mermaid
+flowchart LR
+    Device["Устройство<br/>STM32 · ESP32 · Linux · host"] --> SDK["Cogitor IoT SDK<br/>app → iot → proto → hal → core"]
+    SDK --> MQTT["MQTT 5<br/>Cogitor IoT v1"]
+    SDK --> CoAP["CoAP / DTLS-PSK<br/>Cogitor IoT v1"]
+    SDK -.-> ALI["AliCloud Alink<br/>опциональный адаптер"]
+    SDK -.-> TB["ThingsBoard<br/>опциональный адаптер"]
+    MQTT --> Platform["IoT-платформа Cogitor"]
+    CoAP --> Platform
+```
+
+## Возможности
+
+- **Один протокол, разные транспорты.** `iot::Session` работает через абстрактный `iot::Transport`; реализации — `MqttTransport` и `CoapTransport`.
+- **Совместимость с внешними платформами.** `adapter::alicloud::AlinkTransport` и `adapter::thingsboard::ThingsBoardTransport` переводят каналы сессии в родные топики Alink и ThingsBoard.
+- **Без динамической памяти в ядре.** Ёмкости буферов и таблиц задаются на этапе сборки, `Result<T>` не использует исключения.
+- **Кооперативная модель исполнения.** Один поток-владелец `core::Loop`; таймеры, события и RPC выполняются последовательно.
+- **Сервисный слой.** `app::ServiceManager` управляет жизненным циклом, `app::IotService` — подключением, backoff, NTP, логами и метриками, `app::MotorService` — моторами через RPC.
+- **Моторы.** `DcMotor`, `StepperMotor`, `ServoMotor` с PID, ограничением ускорения/скорости, энкодерами и телеметрией.
+- **Файловые системы и блочные носители.** `hal::BlockDevice` абстрагирует flash и SD-карты; `fs::FileSystem` предоставляет единый API, `LittleFsVolume` и `SpiffsVolume` работают со статическими буферами, `SdCardBlockDevice` реализует SD-протокол поверх `hal::Sdio`. На ESP32 доступен `FlashBlockDevice` поверх раздела ESP-IDF, на host — детерминированный `MemoryBlockDevice`.
+- **Порты и интеграции.** Детерминированный host-порт для тестов, Linux-порт, STM32 (CMSIS, FreeRTOS, lwIP), ESP-IDF компонент и netbridge для сетевого канала STM32/ESP32.
+
+## Быстрый старт
+
+Требуется CMake 3.20+ и компилятор с поддержкой C++20.
+
+```bash
+cmake -S . -B build/host -G Ninja
+cmake --build build/host
+ctest --test-dir build/host --output-on-failure
+```
+
+С опциональными адаптерами и файловыми системами:
+
+```bash
+cmake -S . -B build/host -G Ninja \
+  -DCOGITOR_ADAPTER_ALICLOUD=ON \
+  -DCOGITOR_ADAPTER_THINGSBOARD=ON \
+  -DCOGITOR_FS_LITTLEFS=ON \
+  -DCOGITOR_LITTLEFS_DIR=<путь-к-littlefs> \
+  -DCOGITOR_FS_SPIFFS=ON \
+  -DCOGITOR_SPIFFS_DIR=<путь-к-spiffs-src>
+cmake --build build/host
+ctest --test-dir build/host --output-on-failure
+```
+
+На Linux (Debian/Ubuntu/Raspberry Pi OS) порт Linux добавляется автоматически при `CMAKE_SYSTEM_NAME=Linux`; исполняемый файл тестов — `cogitor_tests_linux`.
+
+## Документация
+
+- [Архитектура SDK](docs/architecture.md) — слои, CMake-цели, модель исполнения, протоколы, адаптеры, моторы, файловые системы и блочные носители, порты, netbridge, бюджет памяти, безопасность и тестирование.
+
+## Структура репозитория
+
+| Путь | Назначение |
+| --- | --- |
+| `include/cogitor/core/` | `Loop`, `Result`, JSON, SHA-256, `StateMachine`, `function_ref`, фиксированные контейнеры |
+| `include/cogitor/hal/` | Контракты платформы: потоки, датаграммы, TLS/DTLS, хранилище, `BlockDevice`, GPIO/UART/SPI/I2C/PWM/Encoder/SDIO, системные функции |
+| `include/cogitor/fs/` | Контракт `FileSystem`, `LittleFsVolume`, `SpiffsVolume`, `SdCardBlockDevice` |
+| `include/cogitor/proto/` | MQTT 5 и CoAP: типы, кодеки, клиенты |
+| `include/cogitor/iot/` | Каналы, `Transport`, `Session`, `MqttTransport`, `CoapTransport` |
+| `include/cogitor/motor/` | Интерфейс `Motor`, PID, `VelocityRamp`, драйверы моторов |
+| `include/cogitor/app/` | `Service`, `ServiceManager`, `IotService`, `MotorService` |
+| `include/cogitor/adapters/` | Опциональные адаптеры AliCloud Alink и ThingsBoard |
+| `src/` | Реализации библиотечных целей, включая `src/fs/` и `src/fs/spiffs_config/` |
+| `ports/` | Порты `host`, `linux`, `stm32`, `esp32` (включая `MemoryBlockDevice` и `FlashBlockDevice`) |
+| `integrations/netbridge/` | Интеграция netbridge для STM32 (CMake-цель) и ESP32 (ESP-IDF компонент) |
+| `examples/netbridge/` | Примеры приложений STM32/ESP32 с `NetbridgeExampleApp` |
+| `tests/` | Детерминированные host-тесты и Linux-тесты |
+| `cmake/` | Шаблон сгенерированного заголовка бюджета памяти `config_generated.hpp` |

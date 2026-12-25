@@ -11,7 +11,9 @@ add_library(cogitor_port_linux STATIC
     src/stream.cpp
     src/udp_datagram.cpp
     src/gpio.cpp
-    src/uart.cpp)
+    src/uart.cpp
+    src/pwm_encoder.cpp
+    src/spi_i2c.cpp)
 add_library(cogitor::port_linux ALIAS cogitor_port_linux)
 target_include_directories(cogitor_port_linux PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)

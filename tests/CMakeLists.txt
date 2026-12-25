@@ -58,10 +58,14 @@ add_executable(cogitor_tests
     test_loop.cpp
     test_json.cpp
     test_host.cpp
+    test_bus.cpp
     test_coap.cpp
     test_state_machine.cpp
     test_mqtt.cpp
     test_session.cpp
+    test_iot_service.cpp
+    test_motor.cpp
+    test_fs.cpp
     ${COGITOR_ADAPTER_TEST_SOURCES}
     ${COGITOR_HDR_CHECK_SOURCES}
     ${COGITOR_HOST_HDR_CHECK_SOURCES}
@@ -72,6 +76,7 @@ target_include_directories(cogitor_tests PRIVATE
 target_link_libraries(cogitor_tests PRIVATE
     cogitor::app
     cogitor::port_host
+    cogitor::fs
     ${COGITOR_ADAPTER_TEST_LIBS}
     Threads::Threads)
 target_compile_definitions(cogitor_tests PRIVATE ${COGITOR_ADAPTER_TEST_DEFS})
@@ -95,16 +100,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         test_state_machine.cpp
         test_mqtt.cpp
         test_session.cpp
+        test_iot_service.cpp
+        test_motor.cpp
+        test_fs.cpp
+        "${CMAKE_SOURCE_DIR}/ports/host/src/bus.cpp"
+        "${CMAKE_SOURCE_DIR}/ports/host/src/block_device.cpp"
         ${COGITOR_ADAPTER_TEST_SOURCES}
         ${COGITOR_HDR_CHECK_SOURCES}
         ${COGITOR_LINUX_HDR_CHECK_SOURCES}
         ${COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES})
     target_include_directories(cogitor_tests_linux PRIVATE
+        "${CMAKE_SOURCE_DIR}/ports/host/include"
         "${CMAKE_SOURCE_DIR}/ports/stm32/include"
         "${CMAKE_SOURCE_DIR}/ports/esp32/include")
     target_link_libraries(cogitor_tests_linux PRIVATE
         cogitor::app
         cogitor::port_linux
+        cogitor::fs
         ${COGITOR_ADAPTER_TEST_LIBS}
         Threads::Threads)
     target_compile_definitions(cogitor_tests_linux PRIVATE

@@ -1,0 +1,32 @@
+menu "Cogitor netbridge example"
+
+    config COGITOR_EXAMPLE_WIFI_SSID
+        string "Wi-Fi SSID"
+        default ""
+
+    config COGITOR_EXAMPLE_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+    config COGITOR_EXAMPLE_MQTT_HOST
+        string "MQTT broker host"
+        default ""
+
+    config COGITOR_EXAMPLE_MQTT_PORT
+        int "MQTT broker port"
+        range 1 65535
+        default 1883
+
+    config COGITOR_EXAMPLE_PRODUCT_ID
+        string "Cogitor product id"
+        default ""
+
+    config COGITOR_EXAMPLE_DEVICE_ID
+        string "Cogitor device id"
+        default ""
+
+    config COGITOR_EXAMPLE_ACCESS_TOKEN
+        string "Cogitor device access token"
+        default ""
+
+endmenu

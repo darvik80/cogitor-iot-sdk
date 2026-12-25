@@ -21,7 +21,12 @@ set(_cogitor_stm32_sources
     src/loop_hooks.cpp
     src/system.cpp
     src/gpio.cpp
-    src/uart.cpp)
+    src/uart.cpp
+    src/spi.cpp
+    src/i2c.cpp
+    src/pwm.cpp
+    src/encoder.cpp
+    src/sdio.cpp)
 
 if(COGITOR_STM32_LWIP_SOCKETS)
     if(NOT COGITOR_STM32_LWIP_INCLUDE_DIRS)

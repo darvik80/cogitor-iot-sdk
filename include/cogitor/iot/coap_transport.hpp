@@ -70,7 +70,7 @@ public:
 
     /// Drives receive, timers, heartbeats and reconnect. timeout_ms == 0 only
     /// polls without waiting.
-    void poll(uint32_t timeout_ms = 0) noexcept;
+    void poll(uint32_t timeout_ms = 0) noexcept override;
 
     /// Maps a CoAP resource path (leading slash optional) to a channel.
     static bool classify(std::string_view resource_path, Channel& out) noexcept;

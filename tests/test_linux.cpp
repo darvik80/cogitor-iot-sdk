@@ -13,10 +13,12 @@
 #include <span>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 
 #include "cogitor/core/loop.hpp"
+#include "cogitor/hal/host.hpp"
 #include "cogitor/hal/linux.hpp"
 #include "cogitor/hal/port.hpp"
 #include "cogitor/hal/system.hpp"
@@ -311,6 +313,291 @@ void test_tty_uart_pty()
     ::close(master);
 }
 
+void test_spi_i2c_dev()
+{
+    {
+        cogitor::hal::linux::SpiDev spi;
+        CHECK(!spi.is_open());
+        uint8_t byte = 0;
+        cogitor::hal::SpiConfig cfg{};
+        CHECK(spi.begin(cfg) == Status::Closed);
+        CHECK(spi.transfer({}, std::span<uint8_t>(&byte, 1)) == Status::Closed);
+        CHECK(spi.open(nullptr) == Status::InvalidArg);
+        CHECK(spi.open("") == Status::InvalidArg);
+        CHECK(spi.open("/dev/cogitor-no-such-spi") == Status::NotFound);
+        CHECK(spi.open("/dev/null") == Status::Ok);
+        CHECK(spi.is_open());
+        cogitor::hal::SpiConfig bad{};
+        bad.clock_hz = 0;
+        CHECK(spi.begin(bad) == Status::InvalidArg);
+        CHECK(!spi.begun());
+        bad.clock_hz = 1000000;
+        bad.mode = static_cast<cogitor::hal::SpiMode>(4);
+        CHECK(spi.begin(bad) == Status::InvalidArg);
+        CHECK(!spi.begun());
+        CHECK(spi.begin(cfg) == Status::IoError);
+        CHECK(!spi.begun());
+        CHECK(spi.transfer({}, {}) == Status::Closed);
+        spi.close();
+        CHECK(!spi.is_open());
+        CHECK(spi.begin(cfg) == Status::Closed);
+    }
+    {
+        cogitor::hal::linux::I2cDev i2c;
+        CHECK(!i2c.is_open());
+        uint8_t buf[2] = {};
+        const uint8_t tx[] = {1};
+        cogitor::hal::I2cConfig cfg{};
+        CHECK(i2c.write(0x50, tx) == Status::Closed);
+        CHECK(i2c.read(0x50, buf) == Status::Closed);
+        CHECK(i2c.write_read(0x50, tx, buf) == Status::Closed);
+        CHECK(i2c.begin(cfg) == Status::Closed);
+        CHECK(i2c.open(nullptr) == Status::InvalidArg);
+        CHECK(i2c.open("") == Status::InvalidArg);
+        CHECK(i2c.open("/dev/cogitor-no-such-i2c") == Status::NotFound);
+        CHECK(i2c.open("/dev/null") == Status::Ok);
+        CHECK(i2c.is_open());
+        cogitor::hal::I2cConfig bad{};
+        bad.clock_hz = 0;
+        CHECK(i2c.begin(bad) == Status::InvalidArg);
+        CHECK(!i2c.begun());
+        CHECK(i2c.begin(cfg) == Status::Ok);
+        CHECK(i2c.begun());
+        CHECK(i2c.write(0x80, tx) == Status::InvalidArg);
+        CHECK(i2c.read(0x80, buf) == Status::InvalidArg);
+        CHECK(i2c.write_read(0x80, {}, buf) == Status::InvalidArg);
+        CHECK(i2c.read(0x50, {}) == Status::Ok);
+        CHECK(i2c.probe(0x50) == Status::IoError);
+        CHECK(i2c.write(0x50, tx) == Status::IoError);
+        CHECK(i2c.read(0x50, buf) == Status::IoError);
+        CHECK(i2c.write_read(0x50, tx, buf) == Status::IoError);
+        i2c.close();
+        CHECK(!i2c.is_open());
+        CHECK(i2c.write(0x50, tx) == Status::Closed);
+    }
+}
+
+std::string read_file(const std::string& path)
+{
+    std::string out;
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return out;
+    }
+    char buf[64];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n <= 0) {
+            break;
+        }
+        out.append(buf, static_cast<size_t>(n));
+    }
+    ::close(fd);
+    return out;
+}
+
+bool make_empty_file(const std::string& path)
+{
+    const int fd =
+        ::open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        return false;
+    }
+    ::close(fd);
+    return true;
+}
+
+void test_gpio_encoder()
+{
+    cogitor::hal::host::FakeGpio a;
+    cogitor::hal::host::FakeGpio b;
+    cogitor::hal::linux::GpioEncoder enc(a, b);
+    CHECK(!enc.begun());
+    CHECK(enc.position().status() == Status::Closed);
+    CHECK(enc.reset() == Status::Closed);
+
+    cogitor::hal::EncoderConfig cfg{};
+    cfg.counts_per_rev = 0;
+    CHECK(enc.begin(cfg) == Status::InvalidArg);
+    CHECK(!enc.begun());
+    cfg.counts_per_rev = 4;
+    CHECK(enc.begin(cfg) == Status::Ok);
+    CHECK(enc.begun());
+    auto pos = enc.position();
+    CHECK(pos.ok());
+    CHECK_EQ_INT(pos.value(), 0);
+
+    // Forward quadrature sequence 00 -> 01 -> 11 -> 10 -> 00.
+    a.write(true);
+    CHECK_EQ_INT(enc.position().value(), 1);
+    b.write(true);
+    CHECK_EQ_INT(enc.position().value(), 2);
+    a.write(false);
+    CHECK_EQ_INT(enc.position().value(), 3);
+    b.write(false);
+    CHECK_EQ_INT(enc.position().value(), 4);
+
+    // Simultaneous 00 -> 11 is not a valid edge and must be ignored.
+    a.write(true);
+    b.write(true);
+    CHECK_EQ_INT(enc.position().value(), 4);
+
+    CHECK(enc.reset() == Status::Ok);
+    CHECK_EQ_INT(enc.position().value(), 0);
+    // Reset sampled 11; reverse transitions 11 -> 01 -> 00 count down.
+    b.write(false);
+    CHECK_EQ_INT(enc.position().value(), -1);
+    a.write(false);
+    CHECK_EQ_INT(enc.position().value(), -2);
+
+    cfg.inverted = true;
+    CHECK(enc.begin(cfg) == Status::Ok);
+    CHECK_EQ_INT(enc.position().value(), 0);
+    a.write(true);
+    CHECK_EQ_INT(enc.position().value(), -1);
+    b.write(true);
+    CHECK_EQ_INT(enc.position().value(), -2);
+    a.write(false);
+    CHECK_EQ_INT(enc.position().value(), -3);
+    b.write(false);
+    CHECK_EQ_INT(enc.position().value(), -4);
+    CHECK(enc.reset() == Status::Ok);
+    CHECK_EQ_INT(enc.position().value(), 0);
+    b.write(true);
+    CHECK_EQ_INT(enc.position().value(), 1);
+}
+
+void test_pwm_sysfs()
+{
+    cogitor::hal::linux::PwmSysfs closed(0);
+    CHECK(!closed.is_open());
+    CHECK(!closed.begun());
+    CHECK(!closed.enabled());
+    cogitor::hal::PwmConfig cfg{};
+    CHECK(closed.begin(cfg) == Status::Closed);
+    CHECK(closed.set_frequency(1000) == Status::Closed);
+    CHECK(closed.set_duty(0) == Status::Closed);
+    CHECK(closed.set_enabled(true) == Status::Closed);
+    closed.close();
+
+    {
+        cogitor::hal::linux::PwmSysfs bad;
+        CHECK(bad.open(nullptr) == Status::InvalidArg);
+        CHECK(bad.open("") == Status::InvalidArg);
+        const std::string too_long(cogitor::hal::linux::PwmSysfs::kMaxPath + 1, 'p');
+        CHECK(bad.open(too_long.c_str()) == Status::InvalidArg);
+        CHECK(bad.open("/dev/cogitor-no-such-pwmchip") == Status::NotFound);
+        CHECK(bad.open("/dev/null") == Status::IoError);
+        CHECK(!bad.is_open());
+    }
+
+    char tmpl[] = "/tmp/cogitor_pwm_XXXXXX";
+    const char* root_ptr = ::mkdtemp(tmpl);
+    CHECK(root_ptr != nullptr);
+    if (root_ptr == nullptr) {
+        return;
+    }
+    const std::string root(root_ptr);
+    const std::string ch = root + "/pwm0";
+    const std::string export_path = root + "/export";
+    const std::string unexport_path = root + "/unexport";
+    CHECK(::mkdir(ch.c_str(), 0755) == 0);
+    CHECK(make_empty_file(ch + "/enable"));
+    CHECK(make_empty_file(ch + "/duty_cycle"));
+    CHECK(make_empty_file(ch + "/period"));
+    CHECK(make_empty_file(ch + "/polarity"));
+
+    {
+        cogitor::hal::linux::PwmSysfs pwm(0);
+        CHECK(pwm.open(root.c_str()) == Status::Ok);
+        CHECK(pwm.is_open());
+
+        cfg = cogitor::hal::PwmConfig{};
+        cfg.frequency_hz = 0;
+        CHECK(pwm.begin(cfg) == Status::InvalidArg);
+        CHECK(!pwm.begun());
+        cfg.frequency_hz = 1000;
+        cfg.duty_bp = 10001;
+        CHECK(pwm.begin(cfg) == Status::InvalidArg);
+        CHECK(!pwm.begun());
+
+        cfg.duty_bp = 5000;
+        CHECK(pwm.begin(cfg) == Status::Ok);
+        CHECK(pwm.begun());
+        CHECK(!pwm.enabled());
+        CHECK_EQ_INT(pwm.frequency_hz(), 1000);
+        CHECK_EQ_INT(pwm.duty_bp(), 5000);
+        CHECK(read_file(ch + "/period") == "1000000");
+        CHECK(read_file(ch + "/polarity") == "normal");
+        CHECK(read_file(ch + "/duty_cycle") == "500000");
+        CHECK(read_file(ch + "/enable") == "0");
+
+        CHECK(pwm.set_frequency(0) == Status::InvalidArg);
+        CHECK_EQ_INT(pwm.frequency_hz(), 1000);
+        CHECK(pwm.set_duty(10001) == Status::InvalidArg);
+        CHECK_EQ_INT(pwm.duty_bp(), 5000);
+
+        CHECK(pwm.set_enabled(true) == Status::Ok);
+        CHECK(pwm.enabled());
+        CHECK(read_file(ch + "/enable") == "1");
+        CHECK(pwm.set_frequency(500) == Status::Ok);
+        CHECK_EQ_INT(pwm.frequency_hz(), 500);
+        CHECK(read_file(ch + "/period") == "2000000");
+        CHECK(read_file(ch + "/duty_cycle") == "1000000");
+        CHECK(read_file(ch + "/enable") == "1");
+        CHECK(pwm.set_duty(7500) == Status::Ok);
+        CHECK_EQ_INT(pwm.duty_bp(), 7500);
+        CHECK(read_file(ch + "/duty_cycle") == "1500000");
+        CHECK(pwm.set_enabled(false) == Status::Ok);
+        CHECK(!pwm.enabled());
+        CHECK(read_file(ch + "/enable") == "0");
+
+        cfg.inverted = true;
+        cfg.frequency_hz = 1000;
+        cfg.duty_bp = 10000;
+        CHECK(pwm.begin(cfg) == Status::Ok);
+        CHECK(pwm.begun());
+        CHECK(!pwm.enabled());
+        CHECK_EQ_INT(pwm.frequency_hz(), 1000);
+        CHECK_EQ_INT(pwm.duty_bp(), 10000);
+        CHECK(read_file(ch + "/period") == "1000000");
+        CHECK(read_file(ch + "/polarity") == "inversed");
+        CHECK(read_file(ch + "/duty_cycle") == "1000000");
+        CHECK(read_file(ch + "/enable") == "0");
+
+        pwm.close();
+        CHECK(!pwm.is_open());
+        CHECK(!pwm.begun());
+        CHECK(!pwm.enabled());
+        pwm.close();
+        CHECK(pwm.begin(cfg) == Status::Closed);
+    }
+
+    // Channel 1 is not exported: begin fails after writing export, and close
+    // unexports the channel it exported itself.
+    CHECK(make_empty_file(export_path));
+    CHECK(make_empty_file(unexport_path));
+    {
+        cogitor::hal::linux::PwmSysfs pwm1(1);
+        CHECK(pwm1.open(root.c_str()) == Status::Ok);
+        cfg = cogitor::hal::PwmConfig{};
+        CHECK(pwm1.begin(cfg) == Status::NotFound);
+        CHECK(!pwm1.begun());
+        CHECK(read_file(export_path) == "1");
+        pwm1.close();
+        CHECK(!pwm1.is_open());
+        CHECK(read_file(unexport_path) == "1");
+    }
+
+    for (const char* attr : {"/enable", "/duty_cycle", "/period", "/polarity"}) {
+        CHECK(::unlink((ch + attr).c_str()) == 0);
+    }
+    CHECK(::rmdir(ch.c_str()) == 0);
+    CHECK(::unlink(export_path.c_str()) == 0);
+    CHECK(::unlink(unexport_path.c_str()) == 0);
+    CHECK(::rmdir(root.c_str()) == 0);
+}
+
 void test_system()
 {
     const uint32_t t0 = cogitor::hal::now_ms();
@@ -339,6 +626,20 @@ void test_system()
     CHECK(any);
 }
 
+void test_netbridge_netdev()
+{
+    const char* expected = std::getenv("COGITOR_TEST_NETBRIDGE_IP");
+    if (expected == nullptr || expected[0] == '\0') {
+        return;
+    }
+    CHECK(cogitor::hal::net_up());
+    const auto ip = cogitor::hal::net_ip();
+    CHECK(ip.ok());
+    if (ip.ok()) {
+        CHECK(std::string(ip.value().view()) == expected);
+    }
+}
+
 } // namespace
 
 void linux_port()
@@ -349,7 +650,11 @@ void linux_port()
     test_gpio_line();
     test_tty_uart_errors();
     test_tty_uart_pty();
+    test_spi_i2c_dev();
+    test_gpio_encoder();
+    test_pwm_sysfs();
     test_system();
+    test_netbridge_netdev();
 }
 
 } // namespace tests

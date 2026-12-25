@@ -35,7 +35,7 @@ public:
                 QoS qos = QoS::AtLeastOnce, bool retain = false) override;
 
     /// Drives receive, keepalive and reconnect. timeout_ms == 0 polls without waiting.
-    void poll(uint32_t timeout_ms = 0) noexcept;
+    void poll(uint32_t timeout_ms = 0) noexcept override;
 
     /// Maps a native protocol v1 topic (short v1/me/..., legacy v1/..., or full
     /// iot/v1/<product>/<device>/down/...) to a downlink channel.

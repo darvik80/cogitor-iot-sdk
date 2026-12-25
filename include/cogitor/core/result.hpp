@@ -16,6 +16,9 @@ enum class Status : uint8_t {
     ParseError,
     IoError,
     Closed,
+    Full,
+    AlreadyExists,
+    NotEmpty,
 };
 
 constexpr const char* status_name(Status s) noexcept
@@ -31,6 +34,9 @@ constexpr const char* status_name(Status s) noexcept
     case Status::ParseError:  return "ParseError";
     case Status::IoError:     return "IoError";
     case Status::Closed:      return "Closed";
+    case Status::Full:        return "Full";
+    case Status::AlreadyExists: return "AlreadyExists";
+    case Status::NotEmpty:    return "NotEmpty";
     }
     return "?";
 }

@@ -2,9 +2,11 @@ add_library(cogitor_port_host STATIC
     src/loop_hooks.cpp
     src/system.cpp
     src/storage.cpp
+    src/block_device.cpp
     src/tcp_stream.cpp
     src/udp_datagram.cpp
-    src/gpio_uart.cpp)
+    src/gpio_uart.cpp
+    src/bus.cpp)
 add_library(cogitor::port_host ALIAS cogitor_port_host)
 target_include_directories(cogitor_port_host PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)

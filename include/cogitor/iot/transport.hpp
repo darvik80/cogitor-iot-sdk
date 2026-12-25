@@ -25,6 +25,9 @@ public:
     virtual Status send(Channel ch, std::string_view json,
                         QoS qos = QoS::AtLeastOnce, bool retain = false) = 0;
 
+    /// Drives transport I/O, keepalive and reconnect. timeout_ms == 0 polls only.
+    virtual void poll(uint32_t timeout_ms = 0) noexcept { (void)timeout_ms; }
+
     function_ref<void()> on_connected{};
     function_ref<void()> on_disconnected{};
     function_ref<void(Channel, std::string_view)> on_message{};

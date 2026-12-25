@@ -9,6 +9,9 @@ void coap();
 void state_machine();
 void mqtt();
 void session();
+void iot_service();
+void motor();
+void fs();
 #ifdef COGITOR_TEST_ALICLOUD
 void alicloud();
 #endif
@@ -27,6 +30,9 @@ int main()
     tests::state_machine();
     tests::mqtt();
     tests::session();
+    tests::iot_service();
+    tests::motor();
+    tests::fs();
 #ifdef COGITOR_TEST_ALICLOUD
     tests::alicloud();
 #endif

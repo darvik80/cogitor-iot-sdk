@@ -5,7 +5,10 @@
 #include <string_view>
 #include <vector>
 
+#include "cogitor/app/iot_service.hpp"
+#include "cogitor/core/loop.hpp"
 #include "cogitor/iot/mqtt_transport.hpp"
+#include "cogitor/iot/session.hpp"
 #include "cogitor/proto/mqtt/client.hpp"
 #include "fake_stream.hpp"
 #include "harness.hpp"
@@ -460,6 +463,306 @@ void test_client_keepalive_and_protocol_errors()
     }
 }
 
+uint32_t mqtt_int_now(void*) noexcept { return test::g_fake_now; }
+
+int64_t mqtt_int_epoch() noexcept
+{
+    return 1700000000000LL + static_cast<int64_t>(test::g_fake_now);
+}
+
+bool mqtt_int_net_up() noexcept { return true; }
+
+struct MqttIntObs {
+    int online = 0;
+    int offline = 0;
+    int attr_updates = 0;
+    int attr_responses = 0;
+    int ntp_responses = 0;
+    int rpc_calls = 0;
+    std::string last_attr;
+    std::string last_attr_id;
+    std::string last_params;
+    iot::NtpResult last_ntp{};
+};
+
+MqttIntObs* g_mqtt_int = nullptr;
+
+void mqtt_int_online()
+{
+    if (g_mqtt_int != nullptr) {
+        ++g_mqtt_int->online;
+    }
+}
+
+void mqtt_int_offline()
+{
+    if (g_mqtt_int != nullptr) {
+        ++g_mqtt_int->offline;
+    }
+}
+
+void mqtt_int_attr_update(std::string_view json)
+{
+    if (g_mqtt_int != nullptr) {
+        ++g_mqtt_int->attr_updates;
+        g_mqtt_int->last_attr.assign(json);
+    }
+}
+
+void mqtt_int_attr_response(std::string_view id, std::string_view json)
+{
+    if (g_mqtt_int != nullptr) {
+        ++g_mqtt_int->attr_responses;
+        g_mqtt_int->last_attr_id.assign(id);
+        g_mqtt_int->last_attr.assign(json);
+    }
+}
+
+void mqtt_int_ntp(const iot::NtpResult& result)
+{
+    if (g_mqtt_int != nullptr) {
+        ++g_mqtt_int->ntp_responses;
+        g_mqtt_int->last_ntp = result;
+    }
+}
+
+int mqtt_int_rpc_echo(std::string_view params, JsonWriter& w)
+{
+    if (g_mqtt_int != nullptr) {
+        ++g_mqtt_int->rpc_calls;
+        g_mqtt_int->last_params.assign(params);
+    }
+    w.raw("{\"echo\":1}");
+    return 0;
+}
+
+struct MqttFakeStorage final : hal::Storage {
+    Result<size_t> get(std::string_view, std::span<uint8_t>) override
+    {
+        return Status::NotFound;
+    }
+    Status set(std::string_view, std::span<const uint8_t>) override { return Status::Ok; }
+    Status erase(std::string_view) override { return Status::Ok; }
+    Status commit() override { return Status::Ok; }
+};
+
+void mqtt_int_advance(Loop& loop, uint32_t now)
+{
+    test::g_fake_now = now;
+    (void)loop.step(now);
+}
+
+void test_iot_integration()
+{
+    test::g_fake_now = 0;
+    test::FakeStream s;
+    mqtt::Client client(s);
+    client.set_clock(&test::fake_now);
+
+    iot::DeviceConfig cfg{};
+    cfg.host = "broker.test";
+    cfg.port = 1883;
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "tok";
+    cfg.style = iot::TopicStyle::Short;
+    cfg.keep_alive_s = 30;
+    iot::MqttTransportOptions topts{};
+    topts.clock = &test::fake_now;
+    topts.reconnect_min_ms = 1000;
+    topts.reconnect_max_ms = 4000;
+    iot::MqttTransport transport(client, cfg, topts);
+    MqttFakeStorage storage;
+    iot::Session session(transport, cfg, storage);
+
+    MqttIntObs obs;
+    g_mqtt_int = &obs;
+    session.on_online = fn<&mqtt_int_online>();
+    session.on_offline = fn<&mqtt_int_offline>();
+    session.on_attribute_update = fn<&mqtt_int_attr_update>();
+    session.on_attribute_response = fn<&mqtt_int_attr_response>();
+    session.on_ntp_response = fn<&mqtt_int_ntp>();
+    CHECK(session.register_rpc("echo", fn<&mqtt_int_rpc_echo>()) == Status::Ok);
+
+    Loop::Hooks hooks{};
+    hooks.now_ms = &mqtt_int_now;
+    Loop loop(hooks);
+    app::IotServiceOptions opts{};
+    opts.poll_interval_ms = 10;
+    opts.retry_min_ms = 1000;
+    opts.retry_max_ms = 4000;
+    opts.ntp_enabled = true;
+    opts.ntp_resync_ms = 0;
+    opts.logs_enabled = true;
+    opts.metrics_interval_ms = 50;
+    opts.clock = &test::fake_now;
+    opts.epoch_clock = &mqtt_int_epoch;
+    opts.net_up = &mqtt_int_net_up;
+    app::IotService svc(session, loop, opts);
+    CHECK(svc.init());
+
+    // Handshake plus PUBACK for the NTP request sent from on_online.
+    test::feed_connack(s, 0);
+    test::feed_suback(s, 1, 8);
+    test::feed_puback(s, 2);
+    CHECK(svc.start());
+    CHECK(svc.healthy());
+    CHECK(svc.online());
+    CHECK(session.online());
+    CHECK_EQ_INT(svc.stats().connects, 1);
+    CHECK_EQ_INT(svc.stats().logs_sent, 1);
+    CHECK_EQ_INT(obs.online, 1);
+    CHECK(s.opened_host == "broker.test");
+    CHECK_EQ_INT(s.opened_port, 1883);
+    CHECK(test::tx_contains(s, "prod.dev"));
+    CHECK(test::tx_contains(s, "tok"));
+
+    auto pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* log_pub = test::find_last_tx_publish(pubs, "v1/me/l");
+    CHECK(log_pub != nullptr);
+    CHECK(test::tx_payload_or_empty(log_pub).find("\"level\":\"INFO\"") !=
+          std::string_view::npos);
+    CHECK(test::tx_payload_or_empty(log_pub).find("\"message\":\"online\"") !=
+          std::string_view::npos);
+    const test::TxPublish* ntp_pub = test::find_last_tx_publish(pubs, "v1/me/n/req");
+    CHECK(ntp_pub != nullptr);
+    CHECK(test::tx_payload_or_empty(ntp_pub).find("\"deviceSendTime\":1700000000000") !=
+          std::string_view::npos);
+    CHECK_EQ_INT(ntp_pub != nullptr ? ntp_pub->qos : 0, 1);
+
+    // NTP response is consumed on the loop tick and adjusts the wall clock.
+    test::feed_publish(
+        s, "v1/me/n/res",
+        "{\"id\":\"2\",\"deviceSendTime\":\"1700000000000\","
+        "\"serverRecvTime\":\"1700000005000\",\"serverSendTime\":\"1700000005000\"}");
+    mqtt_int_advance(loop, 10);
+    CHECK(svc.ntp_synced());
+    CHECK_EQ_INT(svc.ntp_offset_ms(), 4995);
+    CHECK_EQ_INT(svc.stats().ntp_syncs, 1);
+    CHECK_EQ_INT(obs.ntp_responses, 1);
+    CHECK_EQ_INT(obs.last_ntp.device_send_ms, 1700000000000LL);
+
+    // Session uplinks reach the wire with the expected topics and QoS.
+    s.clear_tx();
+    test::feed_puback(s, 3);
+    CHECK(session.telemetry("{\"temp\":21}") == Status::Ok);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* tpub = test::find_last_tx_publish(pubs, "v1/me/t");
+    CHECK(tpub != nullptr);
+    CHECK(test::tx_payload_or_empty(tpub) == "{\"temp\":21}");
+    CHECK_EQ_INT(tpub != nullptr ? tpub->qos : 0, 1);
+    CHECK(tpub != nullptr && !tpub->retain);
+
+    s.clear_tx();
+    CHECK(session.attribute_report("{\"fw\":\"1\"}", iot::QoS::AtMostOnce) == Status::Ok);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* apub = test::find_last_tx_publish(pubs, "v1/me/a");
+    CHECK(apub != nullptr);
+    CHECK(test::tx_payload_or_empty(apub) == "{\"fw\":\"1\"}");
+    CHECK_EQ_INT(apub != nullptr ? apub->qos : 0, 0);
+
+    // Attribute update downlink reaches Session callbacks.
+    test::feed_publish(s, "v1/me/a/upd", "{\"led\":true}");
+    mqtt_int_advance(loop, 20);
+    CHECK_EQ_INT(obs.attr_updates, 1);
+    CHECK(obs.last_attr == "{\"led\":true}");
+
+    // RPC request invokes the registered handler and publishes the response.
+    s.clear_tx();
+    test::feed_publish(
+        s, "v1/me/r/req",
+        "{\"id\":\"7\",\"method\":\"echo\",\"params\":{\"v\":2}}");
+    mqtt_int_advance(loop, 30);
+    CHECK_EQ_INT(obs.rpc_calls, 1);
+    CHECK(obs.last_params == "{\"v\":2}");
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* rpub = test::find_last_tx_publish(pubs, "v1/me/r/res");
+    CHECK(rpub != nullptr);
+    const std::string_view rbody = test::tx_payload_or_empty(rpub);
+    CHECK(rbody.find("\"id\":\"7\"") != std::string_view::npos);
+    CHECK(rbody.find("\"code\":0") != std::string_view::npos);
+    CHECK(rbody.find("\"message\":\"ok\"") != std::string_view::npos);
+    CHECK(rbody.find("\"data\":{\"echo\":1}") != std::string_view::npos);
+
+    // Unknown method gets an automatic 404 response.
+    s.clear_tx();
+    test::feed_publish(
+        s, "v1/me/r/req",
+        "{\"id\":\"8\",\"method\":\"missing\",\"params\":{}}");
+    mqtt_int_advance(loop, 40);
+    CHECK_EQ_INT(obs.rpc_calls, 1);
+    pubs = test::parse_tx_publishes(s);
+    rpub = test::find_last_tx_publish(pubs, "v1/me/r/res");
+    CHECK(rpub != nullptr);
+    CHECK(test::tx_payload_or_empty(rpub).find("\"code\":404") !=
+          std::string_view::npos);
+    CHECK(test::tx_payload_or_empty(rpub).find("unknown method") !=
+          std::string_view::npos);
+
+    // Attribute request reply and periodic metrics on the same tick.
+    s.clear_tx();
+    test::feed_puback(s, 6);
+    CHECK(session.request_attributes(true, true) == Status::Ok);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* areq = test::find_last_tx_publish(pubs, "v1/me/a/req");
+    CHECK(areq != nullptr);
+    CHECK(test::tx_payload_or_empty(areq).find("\"id\":\"2\"") !=
+          std::string_view::npos);
+    CHECK(test::tx_payload_or_empty(areq).find("\"reported\":[\"*\"]") !=
+          std::string_view::npos);
+    CHECK(test::tx_payload_or_empty(areq).find("\"desired\":[\"*\"]") !=
+          std::string_view::npos);
+    test::feed_publish(
+        s, "v1/me/a/res",
+        "{\"id\":\"2\",\"reported\":{\"c\":1},\"desired\":{\"s\":2}}");
+    mqtt_int_advance(loop, 50);
+    CHECK_EQ_INT(obs.attr_responses, 1);
+    CHECK(obs.last_attr_id == "2");
+    CHECK(obs.last_attr == "{\"id\":\"2\",\"reported\":{\"c\":1},\"desired\":{\"s\":2}}");
+    CHECK_EQ_INT(svc.stats().metrics_sent, 1);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* metric_pub = test::find_last_tx_publish(pubs, "v1/me/t");
+    CHECK(metric_pub != nullptr);
+    const std::string_view mbody = test::tx_payload_or_empty(metric_pub);
+    CHECK(mbody.find("\"uptimeMs\":50") != std::string_view::npos);
+    CHECK(mbody.find("\"connects\":1") != std::string_view::npos);
+    CHECK(mbody.find("\"ntpSynced\":true") != std::string_view::npos);
+    CHECK(mbody.find("\"ntpOffsetMs\":4995") != std::string_view::npos);
+
+    // Link loss is reflected by Session/IotService; tick reconnects with backoff.
+    s.read_error = Status::Closed;
+    mqtt_int_advance(loop, 60);
+    CHECK(!svc.online());
+    CHECK(svc.healthy());
+    CHECK_EQ_INT(svc.stats().disconnects, 1);
+    CHECK_EQ_INT(obs.offline, 1);
+
+    s.read_error = Status::Ok;
+    test::feed_connack(s, 0);
+    test::feed_suback(s, 7, 8);
+    test::feed_puback(s, 8);
+    mqtt_int_advance(loop, 1060);
+    CHECK(svc.online());
+    CHECK_EQ_INT(svc.stats().connects, 2);
+    CHECK_EQ_INT(svc.stats().reconnects, 1);
+    CHECK_EQ_INT(svc.stats().logs_sent, 2);
+    CHECK_EQ_INT(obs.online, 2);
+    CHECK_EQ_INT(s.open_count, 2);
+
+    svc.stop();
+    CHECK(!svc.healthy());
+    CHECK(!svc.online());
+    CHECK(!session.online());
+    CHECK_EQ_INT(svc.stats().disconnects, 1);
+    CHECK_EQ_INT(obs.offline, 2);
+    CHECK_EQ_INT(loop.active_timers(), 0);
+    CHECK(session.telemetry("{\"x\":1}") == Status::Closed);
+    CHECK_EQ_INT(test::count_tx_type(s, 14), 1);
+    CHECK(static_cast<bool>(session.on_online));
+    CHECK(static_cast<bool>(session.on_offline));
+    g_mqtt_int = nullptr;
+}
+
 void test_transport()
 {
     const iot::DeviceConfig short_cfg{
@@ -716,6 +1019,7 @@ void mqtt()
     test_client_will_and_reject();
     test_client_subscribe_unsubscribe();
     test_client_keepalive_and_protocol_errors();
+    test_iot_integration();
     test_transport();
 }
 

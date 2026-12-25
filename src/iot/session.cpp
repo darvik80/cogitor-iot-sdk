@@ -110,15 +110,16 @@ Session::~Session() noexcept
     transport_.on_message = {};
 }
 
-void Session::start() noexcept
+Status Session::start() noexcept
 {
     transport_.on_connected = cogitor::bind<&Session::on_transport_connected>(this);
     transport_.on_disconnected = cogitor::bind<&Session::on_transport_disconnected>(this);
     transport_.on_message = cogitor::bind<&Session::on_transport_message>(this);
-    (void)transport_.start();
+    const Status st = transport_.start();
     if (transport_.connected() && !online_) {
         on_transport_connected();
     }
+    return st;
 }
 
 void Session::stop() noexcept
@@ -130,6 +131,11 @@ void Session::stop() noexcept
     transport_.on_connected = {};
     transport_.on_disconnected = {};
     transport_.on_message = {};
+}
+
+void Session::poll(uint32_t timeout_ms) noexcept
+{
+    transport_.poll(timeout_ms);
 }
 
 bool Session::online() const noexcept

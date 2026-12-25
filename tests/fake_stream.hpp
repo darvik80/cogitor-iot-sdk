@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "cogitor/hal/stream.hpp"
@@ -256,6 +257,102 @@ inline size_t count_tx_type(const FakeStream& s, uint8_t type)
         }
     }
     return n;
+}
+
+struct TxPublish {
+    std::string topic;
+    std::string payload;
+    uint8_t qos = 0;
+    bool retain = false;
+};
+
+inline std::vector<TxPublish> parse_tx_publishes(const FakeStream& s)
+{
+    std::vector<TxPublish> out;
+    size_t pos = 0;
+    while (pos + 2u <= s.tx.size()) {
+        const uint8_t first = s.tx[pos++];
+        uint32_t remaining = 0;
+        uint32_t mult = 1;
+        bool complete = false;
+        for (int i = 0; i < 4 && pos < s.tx.size(); ++i) {
+            const uint8_t b = s.tx[pos++];
+            remaining += static_cast<uint32_t>(b & 0x7Fu) * mult;
+            if ((b & 0x80u) == 0u) {
+                complete = true;
+                break;
+            }
+            mult *= 128u;
+        }
+        if (!complete || pos + remaining > s.tx.size()) {
+            break;
+        }
+        const size_t body = pos;
+        const size_t end = pos + remaining;
+        pos = end;
+        if ((first >> 4u) != 3u) {
+            continue;
+        }
+        const uint8_t flags = static_cast<uint8_t>(first & 0x0Fu);
+        const uint8_t qos = static_cast<uint8_t>((flags >> 1u) & 0x03u);
+        size_t p = body;
+        if (end - p < 2u) {
+            continue;
+        }
+        const size_t topic_len = (static_cast<size_t>(s.tx[p]) << 8u) |
+                                 static_cast<size_t>(s.tx[p + 1u]);
+        p += 2u;
+        if (topic_len > end - p) {
+            continue;
+        }
+        TxPublish pub;
+        pub.topic.assign(reinterpret_cast<const char*>(s.tx.data() + p), topic_len);
+        p += topic_len;
+        pub.qos = qos;
+        pub.retain = (flags & 0x01u) != 0u;
+        if (qos == 1u) {
+            if (end - p < 2u) {
+                continue;
+            }
+            p += 2u;
+        }
+        uint32_t props = 0;
+        uint32_t pmult = 1;
+        bool props_done = false;
+        for (int i = 0; i < 4 && p < end; ++i) {
+            const uint8_t b = s.tx[p++];
+            props += static_cast<uint32_t>(b & 0x7Fu) * pmult;
+            if ((b & 0x80u) == 0u) {
+                props_done = true;
+                break;
+            }
+            pmult *= 128u;
+        }
+        if (!props_done || props > end - p) {
+            continue;
+        }
+        p += props;
+        pub.payload.assign(reinterpret_cast<const char*>(s.tx.data() + p), end - p);
+        out.push_back(std::move(pub));
+    }
+    return out;
+}
+
+inline const TxPublish* find_last_tx_publish(const std::vector<TxPublish>& pubs,
+                                             std::string_view topic)
+{
+    for (size_t i = pubs.size(); i-- > 0;) {
+        if (pubs[i].topic == topic) {
+            return &pubs[i];
+        }
+    }
+    return nullptr;
+}
+
+inline std::string_view tx_payload_or_empty(const TxPublish* pub)
+{
+    return pub != nullptr ? std::string_view(pub->payload)
+                          : std::string_view{};
 }
 
 } // namespace test

@@ -5,8 +5,14 @@
 #include <span>
 #include <string_view>
 
+#include "cogitor/hal/block_device.hpp"
 #include "cogitor/hal/datagram.hpp"
+#include "cogitor/hal/encoder.hpp"
 #include "cogitor/hal/gpio.hpp"
+#include "cogitor/hal/i2c.hpp"
+#include "cogitor/hal/pwm.hpp"
+#include "cogitor/hal/sdio.hpp"
+#include "cogitor/hal/spi.hpp"
 #include "cogitor/hal/storage.hpp"
 #include "cogitor/hal/stream.hpp"
 #include "cogitor/hal/system.hpp"
@@ -16,6 +22,32 @@
 namespace cogitor::hal::esp32 {
 
 uint32_t clock_now_ms() noexcept;
+
+/// ESP-IDF data partition (SPI flash) exposed as a BlockDevice.
+class FlashBlockDevice final : public cogitor::hal::BlockDevice {
+public:
+    explicit FlashBlockDevice(std::string_view label = "storage") noexcept;
+    ~FlashBlockDevice() override;
+    FlashBlockDevice(const FlashBlockDevice&) = delete;
+    FlashBlockDevice& operator=(const FlashBlockDevice&) = delete;
+
+    Status init() noexcept;
+    void deinit() noexcept;
+    bool ready() const noexcept { return partition_ != nullptr; }
+
+    BlockDeviceInfo info() const override;
+    Status read(uint64_t address, std::span<uint8_t> dst) override;
+    Status program(uint64_t address, std::span<const uint8_t> src) override;
+    Status erase(uint64_t address, uint64_t size) override;
+    Status sync() override;
+
+private:
+    char label_[17] = {};
+    bool label_ok_ = false;
+    const void* partition_ = nullptr;
+    uint32_t size_ = 0;
+    uint32_t erase_size_ = 0;
+};
 
 /// lwIP socket-backed TCP client stream.
 class TcpStream final : public Stream {
@@ -145,6 +177,162 @@ private:
     int rx_buf_;
     int tx_buf_;
     bool installed_ = false;
+    bool started_ = false;
+};
+
+/// SPI master bus bound to one device. The class owns the host bus; CS is
+/// controlled by the caller unless a non-negative cs_pin is supplied.
+class Spi final : public cogitor::hal::Spi {
+public:
+    Spi(int host, int sck, int miso, int mosi, int cs_pin = -1,
+        int max_transfer_bytes = 4096) noexcept;
+    ~Spi() override;
+    Spi(const Spi&) = delete;
+    Spi& operator=(const Spi&) = delete;
+
+    Status begin(const SpiConfig& cfg) override;
+    Status transfer(std::span<const uint8_t> tx, std::span<uint8_t> rx) override;
+
+    void close() noexcept;
+    bool started() const noexcept { return started_; }
+
+private:
+    int host_;
+    int sck_;
+    int miso_;
+    int mosi_;
+    int cs_pin_;
+    int max_transfer_bytes_;
+    void* dev_ = nullptr;
+    bool bus_ready_ = false;
+    bool started_ = false;
+};
+
+/// I2C master bus. Device handles are cached per 7-bit address.
+class I2c final : public cogitor::hal::I2c {
+public:
+    I2c(int port, int sda, int scl, uint32_t timeout_ms = 1000) noexcept;
+    ~I2c() override;
+    I2c(const I2c&) = delete;
+    I2c& operator=(const I2c&) = delete;
+
+    Status begin(const I2cConfig& cfg) override;
+    Status write(uint8_t address, std::span<const uint8_t> data) override;
+    Status read(uint8_t address, std::span<uint8_t> dst) override;
+    Status write_read(uint8_t address, std::span<const uint8_t> tx,
+                      std::span<uint8_t> dst) override;
+
+    void close() noexcept;
+    bool started() const noexcept { return started_; }
+
+private:
+    int port_;
+    int sda_;
+    int scl_;
+    uint32_t timeout_ms_;
+    uint32_t clock_hz_ = 0;
+    void* bus_ = nullptr;
+    void* dev_[128] = {};
+    bool started_ = false;
+};
+
+/// LEDC PWM output. Channels sharing a timer share the frequency, so use one
+/// timer per frequency group. Duty resolution is selected from the frequency.
+class Pwm final : public cogitor::hal::Pwm {
+public:
+    Pwm(int pin, int channel = 0, int timer = 0) noexcept
+        : pin_(pin), channel_(channel), timer_(timer) {}
+    ~Pwm() override;
+    Pwm(const Pwm&) = delete;
+    Pwm& operator=(const Pwm&) = delete;
+
+    Status begin(const PwmConfig& cfg) override;
+    Status set_frequency(uint32_t frequency_hz) override;
+    Status set_duty(uint16_t duty_bp) override;
+    Status set_enabled(bool enabled) override;
+
+    void close() noexcept;
+    bool started() const noexcept { return started_; }
+    bool enabled() const noexcept { return enabled_; }
+    uint32_t frequency_hz() const noexcept { return frequency_hz_; }
+    uint16_t duty_bp() const noexcept { return duty_bp_; }
+
+private:
+    Status configure_timer(uint32_t frequency_hz) noexcept;
+    uint32_t raw_for(bool enabled) const noexcept;
+    Status write_raw(uint32_t raw) noexcept;
+
+    int pin_;
+    int channel_;
+    int timer_;
+    uint32_t frequency_hz_ = 0;
+    uint16_t duty_bp_ = 0;
+    uint32_t period_ticks_ = 0;
+    bool started_ = false;
+    bool enabled_ = false;
+    bool inverted_ = false;
+};
+
+/// PCNT quadrature encoder using both edges of A and B (x4). Pull-ups must be
+/// configured by the caller; float pins will produce noise counts. The driver
+/// accumulates 16-bit counter overflow in a watch-point ISR.
+class Encoder final : public cogitor::hal::Encoder {
+public:
+    Encoder(int pin_a, int pin_b) noexcept : pin_a_(pin_a), pin_b_(pin_b) {}
+    ~Encoder() override;
+    Encoder(const Encoder&) = delete;
+    Encoder& operator=(const Encoder&) = delete;
+
+    Status begin(const EncoderConfig& cfg) override;
+    Result<int32_t> position() override;
+    Status reset() override;
+
+    void close() noexcept;
+    bool started() const noexcept { return started_; }
+
+private:
+    int pin_a_;
+    int pin_b_;
+    void* unit_ = nullptr;
+    void* chan_a_ = nullptr;
+    void* chan_b_ = nullptr;
+    bool started_ = false;
+    bool enabled_ = false;
+    bool inverted_ = false;
+};
+
+/// SDMMC slot pin mapping. Unused data pins are -1.
+struct SdioPins {
+    int slot = 0;
+    int clk = -1;
+    int cmd = -1;
+    int d0 = -1;
+    int d1 = -1;
+    int d2 = -1;
+    int d3 = -1;
+    int d4 = -1;
+    int d5 = -1;
+    int d6 = -1;
+    int d7 = -1;
+};
+
+/// Raw SDMMC host-controller commands through the ESP-IDF sdmmc host driver.
+class Sdio final : public cogitor::hal::Sdio {
+public:
+    explicit Sdio(const SdioPins& pins) noexcept : pins_(pins) {}
+    ~Sdio() override;
+    Sdio(const Sdio&) = delete;
+    Sdio& operator=(const Sdio&) = delete;
+
+    Status begin(const SdioConfig& cfg) override;
+    Status send_command(const SdioCommand& cmd, SdioResponse& resp) override;
+
+    void close() noexcept;
+    bool started() const noexcept { return started_; }
+
+private:
+    SdioPins pins_;
+    bool slot_ready_ = false;
     bool started_ = false;
 };
 

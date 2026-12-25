@@ -3,6 +3,9 @@
 #include <vector>
 
 #include "cogitor/adapters/alicloud.hpp"
+#include "cogitor/app/iot_service.hpp"
+#include "cogitor/core/loop.hpp"
+#include "cogitor/iot/session.hpp"
 #include "cogitor/iot/transport.hpp"
 #include "fake_stream.hpp"
 #include "harness.hpp"
@@ -707,6 +710,305 @@ void test_decode()
     }
 }
 
+uint32_t ali_int_now(void*) noexcept { return test::g_fake_now; }
+
+int64_t ali_int_epoch() noexcept
+{
+    return 1700000000000LL + static_cast<int64_t>(test::g_fake_now);
+}
+
+bool ali_int_net_up() noexcept { return true; }
+
+struct AliIntObs {
+    int online = 0;
+    int offline = 0;
+    int attr_updates = 0;
+    int attr_responses = 0;
+    int ntp_responses = 0;
+    int rpc_calls = 0;
+    std::string last_attr;
+    std::string last_attr_id;
+    std::string last_params;
+    iot::NtpResult last_ntp{};
+};
+
+AliIntObs* g_ali_int = nullptr;
+
+void ali_int_online()
+{
+    if (g_ali_int != nullptr) {
+        ++g_ali_int->online;
+    }
+}
+
+void ali_int_offline()
+{
+    if (g_ali_int != nullptr) {
+        ++g_ali_int->offline;
+    }
+}
+
+void ali_int_attr_update(std::string_view json)
+{
+    if (g_ali_int != nullptr) {
+        ++g_ali_int->attr_updates;
+        g_ali_int->last_attr.assign(json);
+    }
+}
+
+void ali_int_attr_response(std::string_view id, std::string_view json)
+{
+    if (g_ali_int != nullptr) {
+        ++g_ali_int->attr_responses;
+        g_ali_int->last_attr_id.assign(id);
+        g_ali_int->last_attr.assign(json);
+    }
+}
+
+void ali_int_ntp(const iot::NtpResult& result)
+{
+    if (g_ali_int != nullptr) {
+        ++g_ali_int->ntp_responses;
+        g_ali_int->last_ntp = result;
+    }
+}
+
+int ali_int_rpc_echo(std::string_view params, JsonWriter& w)
+{
+    if (g_ali_int != nullptr) {
+        ++g_ali_int->rpc_calls;
+        g_ali_int->last_params.assign(params);
+    }
+    w.raw("{\"echo\":1}");
+    return 0;
+}
+
+struct AliFakeStorage final : hal::Storage {
+    Result<size_t> get(std::string_view, std::span<uint8_t>) override
+    {
+        return Status::NotFound;
+    }
+    Status set(std::string_view, std::span<const uint8_t>) override { return Status::Ok; }
+    Status erase(std::string_view) override { return Status::Ok; }
+    Status commit() override { return Status::Ok; }
+};
+
+void ali_int_advance(Loop& loop, uint32_t now)
+{
+    test::g_fake_now = now;
+    (void)loop.step(now);
+}
+
+void test_iot_integration()
+{
+    test::g_fake_now = 0;
+    test::FakeStream s;
+    mqtt::Client client(s);
+    client.set_clock(&test::fake_now);
+
+    al::Config cfg;
+    cfg.host = "broker.alink";
+    cfg.port = 1883;
+    cfg.product = "pk1";
+    cfg.device = "dev1";
+    cfg.secret = "secret1";
+    cfg.keep_alive_s = 30;
+    al::AlinkOptions aopts{};
+    aopts.clock = &test::fake_now;
+    aopts.reconnect_min_ms = 1000;
+    aopts.reconnect_max_ms = 4000;
+    al::AlinkTransport transport(client, cfg, aopts);
+
+    iot::DeviceConfig dcfg{};
+    dcfg.host = "broker.alink";
+    dcfg.port = 1883;
+    dcfg.product_id = "pk1";
+    dcfg.device_id = "dev1";
+    dcfg.access_token = "secret1";
+    AliFakeStorage storage;
+    iot::Session session(transport, dcfg, storage);
+
+    AliIntObs obs;
+    g_ali_int = &obs;
+    session.on_online = fn<&ali_int_online>();
+    session.on_offline = fn<&ali_int_offline>();
+    session.on_attribute_update = fn<&ali_int_attr_update>();
+    session.on_attribute_response = fn<&ali_int_attr_response>();
+    session.on_ntp_response = fn<&ali_int_ntp>();
+    CHECK(session.register_rpc("echo", fn<&ali_int_rpc_echo>()) == Status::Ok);
+
+    Loop::Hooks hooks{};
+    hooks.now_ms = &ali_int_now;
+    Loop loop(hooks);
+    app::IotServiceOptions opts{};
+    opts.poll_interval_ms = 10;
+    opts.retry_min_ms = 1000;
+    opts.retry_max_ms = 4000;
+    opts.ntp_enabled = true;
+    opts.ntp_resync_ms = 0;
+    opts.logs_enabled = true;
+    opts.metrics_interval_ms = 50;
+    opts.clock = &test::fake_now;
+    opts.epoch_clock = &ali_int_epoch;
+    opts.net_up = &ali_int_net_up;
+    app::IotService svc(session, loop, opts);
+    CHECK(svc.init());
+
+    test::feed_connack(s, 0);
+    test::feed_suback(s, 1, 5);
+    test::feed_puback(s, 2);
+    CHECK(svc.start());
+    CHECK(svc.online());
+    CHECK(session.online());
+    CHECK_EQ_INT(svc.stats().connects, 1);
+    CHECK_EQ_INT(svc.stats().logs_sent, 1);
+    CHECK_EQ_INT(obs.online, 1);
+    CHECK(s.opened_host == "broker.alink");
+    CHECK_EQ_INT(s.opened_port, 1883);
+    CHECK_EQ_INT(test::count_tx_type(s, 8), 1);
+    CHECK(test::tx_contains(s, "dev1&pk1"));
+    CHECK(test::tx_contains(s, "/sys/pk1/dev1/thing/service/#"));
+    CHECK(test::tx_contains(s, "/sys/pk1/dev1/thing/property/desired/get_reply"));
+    CHECK(test::tx_contains(s, "/ext/ntp/pk1/dev1/response"));
+    CHECK(test::tx_contains(s, "/ota/device/upgrade/pk1/dev1"));
+
+    auto pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* log_pub =
+        test::find_last_tx_publish(pubs, "/sys/pk1/dev1/thing/log/post");
+    CHECK(log_pub != nullptr);
+    const std::string_view lbody = test::tx_payload_or_empty(log_pub);
+    CHECK(lbody.find("\"utcTime\":1700000000000") != std::string_view::npos);
+    CHECK(lbody.find("\"logLevel\":\"INFO\"") != std::string_view::npos);
+    CHECK(lbody.find("\"module\":\"iot\"") != std::string_view::npos);
+    CHECK(lbody.find("\"logContent\":\"online\"") != std::string_view::npos);
+    const test::TxPublish* ntp_pub =
+        test::find_last_tx_publish(pubs, "/ext/ntp/pk1/dev1/request");
+    CHECK(ntp_pub != nullptr);
+    CHECK(test::tx_payload_or_empty(ntp_pub).find("\"deviceSendTime\":\"1700000000000\"") !=
+          std::string_view::npos);
+    CHECK_EQ_INT(ntp_pub != nullptr ? ntp_pub->qos : 0, 1);
+
+    test::feed_publish(
+        s, "/ext/ntp/pk1/dev1/response",
+        "{\"id\":\"1\",\"deviceSendTime\":\"1700000000000\","
+        "\"serverRecvTime\":\"1700000005000\",\"serverSendTime\":\"1700000005000\"}");
+    ali_int_advance(loop, 10);
+    CHECK(svc.ntp_synced());
+    CHECK_EQ_INT(svc.ntp_offset_ms(), 4995);
+    CHECK_EQ_INT(svc.stats().ntp_syncs, 1);
+    CHECK_EQ_INT(obs.ntp_responses, 1);
+    CHECK_EQ_INT(obs.last_ntp.device_send_ms, 1700000000000LL);
+
+    s.clear_tx();
+    test::feed_puback(s, 3);
+    CHECK(session.telemetry("{\"temp\":22}") == Status::Ok);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* tpub =
+        test::find_last_tx_publish(pubs, "/sys/pk1/dev1/thing/event/property/post");
+    CHECK(tpub != nullptr);
+    const std::string_view tbody = test::tx_payload_or_empty(tpub);
+    CHECK(tbody.find("\"id\":\"3\"") != std::string_view::npos);
+    CHECK(tbody.find("\"method\":\"thing.event.property.post\"") !=
+          std::string_view::npos);
+    CHECK(tbody.find("\"params\":{\"temp\":22}") != std::string_view::npos);
+    CHECK_EQ_INT(tpub != nullptr ? tpub->qos : 0, 1);
+
+    s.clear_tx();
+    CHECK(session.attribute_report("{\"fw\":\"1\"}", iot::QoS::AtMostOnce) == Status::Ok);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* apub =
+        test::find_last_tx_publish(pubs, "/sys/pk1/dev1/thing/event/property/post");
+    CHECK(apub != nullptr);
+    CHECK(test::tx_payload_or_empty(apub).find("\"fw\":\"1\"") !=
+          std::string_view::npos);
+    CHECK_EQ_INT(apub != nullptr ? apub->qos : 0, 0);
+
+    test::feed_publish(
+        s, "/sys/pk1/dev1/thing/service/property/set",
+        "{\"id\":\"s1\",\"method\":\"thing.service.property.set\","
+        "\"params\":{\"led\":true}}");
+    ali_int_advance(loop, 20);
+    CHECK_EQ_INT(obs.attr_updates, 1);
+    CHECK(obs.last_attr == "{\"led\":true}");
+
+    s.clear_tx();
+    test::feed_publish(
+        s, "/sys/pk1/dev1/thing/service/echo",
+        "{\"id\":\"r1\",\"method\":\"thing.service.echo\","
+        "\"params\":{\"a\":1}}");
+    ali_int_advance(loop, 30);
+    CHECK_EQ_INT(obs.rpc_calls, 1);
+    CHECK(obs.last_params == "{\"a\":1}");
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* rpub =
+        test::find_last_tx_publish(pubs, "/sys/pk1/dev1/thing/service/echo/_reply");
+    CHECK(rpub != nullptr);
+    const std::string_view rbody = test::tx_payload_or_empty(rpub);
+    CHECK(rbody.find("\"id\":\"r1\"") != std::string_view::npos);
+    CHECK(rbody.find("\"code\":200") != std::string_view::npos);
+    CHECK(rbody.find("\"message\":\"ok\"") != std::string_view::npos);
+    CHECK(rbody.find("\"data\":{\"echo\":1}") != std::string_view::npos);
+
+    s.clear_tx();
+    test::feed_puback(s, 5);
+    CHECK(session.request_attributes(true, true) == Status::Ok);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* areq =
+        test::find_last_tx_publish(pubs, "/sys/pk1/dev1/thing/property/desired/get");
+    CHECK(areq != nullptr);
+    const std::string_view abody = test::tx_payload_or_empty(areq);
+    CHECK(abody.find("\"id\":\"2\"") != std::string_view::npos);
+    CHECK(abody.find("\"method\":\"thing.property.desired.get\"") !=
+          std::string_view::npos);
+    CHECK(abody.find("\"params\":[\"*\"]") != std::string_view::npos);
+    test::feed_publish(
+        s, "/sys/pk1/dev1/thing/property/desired/get_reply",
+        "{\"id\":\"2\",\"code\":200,\"data\":{\"k\":1}}");
+    ali_int_advance(loop, 50);
+    CHECK_EQ_INT(obs.attr_responses, 1);
+    CHECK(obs.last_attr_id == "2");
+    CHECK(obs.last_attr == "{\"id\":\"2\",\"desired\":{\"k\":1}}");
+    CHECK_EQ_INT(svc.stats().metrics_sent, 1);
+    pubs = test::parse_tx_publishes(s);
+    const test::TxPublish* metric_pub =
+        test::find_last_tx_publish(pubs, "/sys/pk1/dev1/thing/event/property/post");
+    CHECK(metric_pub != nullptr);
+    const std::string_view mbody = test::tx_payload_or_empty(metric_pub);
+    CHECK(mbody.find("\"uptimeMs\":50") != std::string_view::npos);
+    CHECK(mbody.find("\"connects\":1") != std::string_view::npos);
+    CHECK(mbody.find("\"ntpSynced\":true") != std::string_view::npos);
+    CHECK(mbody.find("\"ntpOffsetMs\":4995") != std::string_view::npos);
+
+    s.read_error = Status::Closed;
+    ali_int_advance(loop, 60);
+    CHECK(!svc.online());
+    CHECK_EQ_INT(svc.stats().disconnects, 1);
+    CHECK_EQ_INT(obs.offline, 1);
+
+    s.read_error = Status::Ok;
+    test::feed_connack(s, 0);
+    test::feed_suback(s, 6, 5);
+    test::feed_puback(s, 7);
+    ali_int_advance(loop, 1060);
+    CHECK(svc.online());
+    CHECK_EQ_INT(svc.stats().connects, 2);
+    CHECK_EQ_INT(svc.stats().reconnects, 1);
+    CHECK_EQ_INT(svc.stats().logs_sent, 2);
+    CHECK_EQ_INT(obs.online, 2);
+    CHECK_EQ_INT(s.open_count, 2);
+
+    svc.stop();
+    CHECK(!svc.healthy());
+    CHECK(!svc.online());
+    CHECK(!session.online());
+    CHECK_EQ_INT(svc.stats().disconnects, 1);
+    CHECK_EQ_INT(obs.offline, 2);
+    CHECK_EQ_INT(loop.active_timers(), 0);
+    CHECK(session.telemetry("{\"x\":1}") == Status::Closed);
+    CHECK_EQ_INT(test::count_tx_type(s, 14), 1);
+    g_ali_int = nullptr;
+}
+
 void test_transport()
 {
     using namespace al;
@@ -1082,6 +1384,7 @@ void alicloud()
     test_topics_and_signatures();
     test_encode();
     test_decode();
+    test_iot_integration();
     test_transport();
 }
 

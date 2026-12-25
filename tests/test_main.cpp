@@ -5,10 +5,14 @@ void core();
 void loop();
 void json();
 void host();
+void buses();
 void coap();
 void state_machine();
 void mqtt();
 void session();
+void iot_service();
+void motor();
+void fs();
 #ifdef COGITOR_TEST_ALICLOUD
 void alicloud();
 #endif
@@ -23,10 +27,14 @@ int main()
     tests::loop();
     tests::json();
     tests::host();
+    tests::buses();
     tests::coap();
     tests::state_machine();
     tests::mqtt();
     tests::session();
+    tests::iot_service();
+    tests::motor();
+    tests::fs();
 #ifdef COGITOR_TEST_ALICLOUD
     tests::alicloud();
 #endif

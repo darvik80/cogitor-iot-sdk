@@ -29,8 +29,9 @@ public:
     Session(Transport& transport, const DeviceConfig& cfg, hal::Storage& storage) noexcept;
     ~Session() noexcept;
 
-    void start() noexcept;
+    Status start() noexcept;
     void stop() noexcept;
+    void poll(uint32_t timeout_ms = 0) noexcept;
     bool online() const noexcept;
 
     // Uplink
