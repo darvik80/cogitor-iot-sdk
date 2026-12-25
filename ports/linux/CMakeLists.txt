@@ -9,6 +9,7 @@ add_library(cogitor_port_linux STATIC
     src/system.cpp
     src/storage.cpp
     src/stream.cpp
+    src/udp_datagram.cpp
     src/gpio.cpp
     src/uart.cpp)
 add_library(cogitor::port_linux ALIAS cogitor_port_linux)
@@ -17,3 +18,15 @@ target_include_directories(cogitor_port_linux PUBLIC
 target_link_libraries(cogitor_port_linux PUBLIC cogitor::hal Threads::Threads)
 target_compile_options(cogitor_port_linux PRIVATE ${COGITOR_EMBEDDED_FLAGS})
 cogitor_configure_target(cogitor_port_linux)
+
+if(COGITOR_ENABLE_DTLS)
+    if(NOT COGITOR_MBEDTLS_INCLUDE_DIRS)
+        message(FATAL_ERROR "COGITOR_MBEDTLS_INCLUDE_DIRS is required with COGITOR_ENABLE_DTLS=ON")
+    endif()
+    target_sources(cogitor_port_linux PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../common/mbedtls_dtls.cpp)
+    target_include_directories(cogitor_port_linux SYSTEM PRIVATE ${COGITOR_MBEDTLS_INCLUDE_DIRS})
+    if(COGITOR_MBEDTLS_LIBRARIES)
+        target_link_libraries(cogitor_port_linux PUBLIC ${COGITOR_MBEDTLS_LIBRARIES})
+    endif()
+endif()

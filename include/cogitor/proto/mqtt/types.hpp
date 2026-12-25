@@ -15,6 +15,9 @@ enum class Status : uint8_t {
     ProtocolError,
     Rejected,
     Busy,
+    InvalidArg,
+    NoMem,
+    IoError,
 };
 
 struct ConnectConfig {

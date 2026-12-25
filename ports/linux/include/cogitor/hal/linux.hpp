@@ -5,6 +5,7 @@
 #include <span>
 #include <string_view>
 
+#include "cogitor/hal/datagram.hpp"
 #include "cogitor/hal/gpio.hpp"
 #include "cogitor/hal/storage.hpp"
 #include "cogitor/hal/stream.hpp"
@@ -29,6 +30,24 @@ public:
     Result<size_t> read(std::span<uint8_t> dst, uint32_t timeout_ms) override;
     bool write(std::span<const uint8_t> head,
                std::span<const uint8_t> tail = {}) override;
+
+private:
+    int fd_ = -1;
+};
+
+/// POSIX connected UDP datagram endpoint for CoAP.
+class UdpDatagram final : public Datagram {
+public:
+    UdpDatagram() noexcept = default;
+    ~UdpDatagram() override;
+    UdpDatagram(const UdpDatagram&) = delete;
+    UdpDatagram& operator=(const UdpDatagram&) = delete;
+
+    Status open(std::string_view host, uint16_t port, uint32_t timeout_ms) override;
+    void close() noexcept override;
+    bool is_open() const noexcept override;
+    bool send(std::span<const uint8_t> payload) override;
+    Result<size_t> recv(std::span<uint8_t> dst, uint32_t timeout_ms) override;
 
 private:
     int fd_ = -1;

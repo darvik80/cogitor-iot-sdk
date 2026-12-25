@@ -4,9 +4,14 @@ set(COGITOR_STM32_CMSIS_INCLUDE_DIRS "" CACHE STRING
 option(COGITOR_STM32_FREERTOS "Use FreeRTOS kernel ticks/notifications for Loop hooks" OFF)
 set(COGITOR_FREERTOS_INCLUDE_DIRS "" CACHE STRING
     "FreeRTOS include dirs: kernel include plus portable/<port> (required with COGITOR_STM32_FREERTOS=ON)")
-option(COGITOR_STM32_LWIP_SOCKETS "Compile lwIP socket TcpStream and net_up/net_ip" OFF)
+option(COGITOR_STM32_LWIP_SOCKETS "Compile lwIP socket TcpStream/UdpDatagram and net_up/net_ip" OFF)
 set(COGITOR_STM32_LWIP_INCLUDE_DIRS "" CACHE STRING
     "lwIP include dirs (core include, arch, lwipopts.h) required with COGITOR_STM32_LWIP_SOCKETS=ON")
+option(COGITOR_STM32_DTLS "Compile mbedTLS PSK DTLS datagram for STM32" OFF)
+set(COGITOR_MBEDTLS_INCLUDE_DIRS "" CACHE STRING
+    "Semicolon-separated mbedTLS include dirs required with COGITOR_STM32_DTLS=ON")
+set(COGITOR_MBEDTLS_LIBRARIES "" CACHE STRING
+    "mbedTLS libraries/targets linked by the STM32 port when COGITOR_STM32_DTLS=ON")
 
 if(NOT COGITOR_STM32_CMSIS_INCLUDE_DIRS)
     message(FATAL_ERROR "COGITOR_STM32_CMSIS_INCLUDE_DIRS is required for ports/stm32")
@@ -22,9 +27,16 @@ if(COGITOR_STM32_LWIP_SOCKETS)
     if(NOT COGITOR_STM32_LWIP_INCLUDE_DIRS)
         message(FATAL_ERROR "COGITOR_STM32_LWIP_INCLUDE_DIRS is required with COGITOR_STM32_LWIP_SOCKETS=ON")
     endif()
-    list(APPEND _cogitor_stm32_sources src/lwip_net.cpp src/lwip_stream.cpp)
+    list(APPEND _cogitor_stm32_sources src/lwip_net.cpp src/lwip_stream.cpp src/lwip_datagram.cpp)
 else()
     list(APPEND _cogitor_stm32_sources src/net_stub.cpp)
+endif()
+
+if(COGITOR_STM32_DTLS)
+    if(NOT COGITOR_MBEDTLS_INCLUDE_DIRS)
+        message(FATAL_ERROR "COGITOR_MBEDTLS_INCLUDE_DIRS is required with COGITOR_STM32_DTLS=ON")
+    endif()
+    list(APPEND _cogitor_stm32_sources ${CMAKE_CURRENT_SOURCE_DIR}/../common/mbedtls_dtls.cpp)
 endif()
 
 add_library(cogitor_port_stm32 STATIC ${_cogitor_stm32_sources})
@@ -53,6 +65,13 @@ endif()
 
 if(COGITOR_STM32_LWIP_SOCKETS)
     target_include_directories(cogitor_port_stm32 SYSTEM PRIVATE ${COGITOR_STM32_LWIP_INCLUDE_DIRS})
+endif()
+
+if(COGITOR_STM32_DTLS)
+    target_include_directories(cogitor_port_stm32 SYSTEM PRIVATE ${COGITOR_MBEDTLS_INCLUDE_DIRS})
+    if(COGITOR_MBEDTLS_LIBRARIES)
+        target_link_libraries(cogitor_port_stm32 PUBLIC ${COGITOR_MBEDTLS_LIBRARIES})
+    endif()
 endif()
 
 cogitor_configure_target(cogitor_port_stm32)

@@ -36,6 +36,21 @@ foreach(port IN ITEMS stm32 esp32)
     list(APPEND COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES ${port_hdr_sources})
 endforeach()
 
+# ---- Optional adapter test wiring ------------------------------------------
+set(COGITOR_ADAPTER_TEST_SOURCES "")
+set(COGITOR_ADAPTER_TEST_LIBS "")
+set(COGITOR_ADAPTER_TEST_DEFS "")
+if(TARGET cogitor::adapter_alicloud)
+    list(APPEND COGITOR_ADAPTER_TEST_SOURCES test_alicloud.cpp)
+    list(APPEND COGITOR_ADAPTER_TEST_LIBS cogitor::adapter_alicloud)
+    list(APPEND COGITOR_ADAPTER_TEST_DEFS COGITOR_TEST_ALICLOUD=1)
+endif()
+if(TARGET cogitor::adapter_thingsboard)
+    list(APPEND COGITOR_ADAPTER_TEST_SOURCES test_thingsboard.cpp)
+    list(APPEND COGITOR_ADAPTER_TEST_LIBS cogitor::adapter_thingsboard)
+    list(APPEND COGITOR_ADAPTER_TEST_DEFS COGITOR_TEST_THINGSBOARD=1)
+endif()
+
 # ---- Host (desktop) port tests --------------------------------------------
 add_executable(cogitor_tests
     test_main.cpp
@@ -43,6 +58,11 @@ add_executable(cogitor_tests
     test_loop.cpp
     test_json.cpp
     test_host.cpp
+    test_coap.cpp
+    test_state_machine.cpp
+    test_mqtt.cpp
+    test_session.cpp
+    ${COGITOR_ADAPTER_TEST_SOURCES}
     ${COGITOR_HDR_CHECK_SOURCES}
     ${COGITOR_HOST_HDR_CHECK_SOURCES}
     ${COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES})
@@ -52,7 +72,9 @@ target_include_directories(cogitor_tests PRIVATE
 target_link_libraries(cogitor_tests PRIVATE
     cogitor::app
     cogitor::port_host
+    ${COGITOR_ADAPTER_TEST_LIBS}
     Threads::Threads)
+target_compile_definitions(cogitor_tests PRIVATE ${COGITOR_ADAPTER_TEST_DEFS})
 cogitor_configure_target(cogitor_tests)
 add_test(NAME cogitor_tests COMMAND cogitor_tests)
 
@@ -69,6 +91,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         test_loop.cpp
         test_json.cpp
         test_linux.cpp
+        test_coap.cpp
+        test_state_machine.cpp
+        test_mqtt.cpp
+        test_session.cpp
+        ${COGITOR_ADAPTER_TEST_SOURCES}
         ${COGITOR_HDR_CHECK_SOURCES}
         ${COGITOR_LINUX_HDR_CHECK_SOURCES}
         ${COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES})
@@ -78,7 +105,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(cogitor_tests_linux PRIVATE
         cogitor::app
         cogitor::port_linux
+        ${COGITOR_ADAPTER_TEST_LIBS}
         Threads::Threads)
+    target_compile_definitions(cogitor_tests_linux PRIVATE
+        COGITOR_TEST_LINUX_PORT=1 ${COGITOR_ADAPTER_TEST_DEFS})
     cogitor_configure_target(cogitor_tests_linux)
     add_test(NAME cogitor_tests_linux COMMAND cogitor_tests_linux)
 endif()

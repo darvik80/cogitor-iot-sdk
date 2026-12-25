@@ -3,6 +3,9 @@
 #include <cstring>
 #include <string>
 
+#include "lwip/opt.h"
+#undef LWIP_COMPAT_SOCKETS
+#define LWIP_COMPAT_SOCKETS 0
 #include "lwip/errno.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"

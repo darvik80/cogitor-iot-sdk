@@ -5,6 +5,16 @@ void core();
 void loop();
 void json();
 void host();
+void coap();
+void state_machine();
+void mqtt();
+void session();
+#ifdef COGITOR_TEST_ALICLOUD
+void alicloud();
+#endif
+#ifdef COGITOR_TEST_THINGSBOARD
+void thingsboard();
+#endif
 } // namespace tests
 
 int main()
@@ -13,6 +23,16 @@ int main()
     tests::loop();
     tests::json();
     tests::host();
+    tests::coap();
+    tests::state_machine();
+    tests::mqtt();
+    tests::session();
+#ifdef COGITOR_TEST_ALICLOUD
+    tests::alicloud();
+#endif
+#ifdef COGITOR_TEST_THINGSBOARD
+    tests::thingsboard();
+#endif
     std::printf("checks=%d failures=%d\n", test::g_checks, test::g_failures);
     return test::g_failures == 0 ? 0 : 1;
 }

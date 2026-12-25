@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <string_view>
 
+#include "cogitor/core/config.hpp"
+#include "cogitor/core/fixed_string.hpp"
 #include "cogitor/core/function_ref.hpp"
 #include "cogitor/core/json.hpp"
 #include "cogitor/core/result.hpp"
@@ -25,6 +27,7 @@ public:
     using RpcHandler = function_ref<int(std::string_view params_json, JsonWriter& resp)>;
 
     Session(Transport& transport, const DeviceConfig& cfg, hal::Storage& storage) noexcept;
+    ~Session() noexcept;
 
     void start() noexcept;
     void stop() noexcept;
@@ -51,9 +54,31 @@ public:
     function_ref<void()> on_offline{};
 
 private:
+    struct RpcEntry {
+        char method[COGITOR_IOT_RPC_METHOD_MAX] = {};
+        uint16_t method_len = 0;
+        RpcHandler handler{};
+    };
+
+    void on_transport_connected() noexcept;
+    void on_transport_disconnected() noexcept;
+    void on_transport_message(Channel ch, std::string_view json) noexcept;
+    void handle_rpc_request(std::string_view json) noexcept;
+    void handle_attr_response(std::string_view json) noexcept;
+    void handle_ntp_response(std::string_view json) noexcept;
+    uint32_t next_request_id() noexcept;
+    Status send_json(Channel ch, std::string_view json, QoS qos);
+
     Transport& transport_;
     DeviceConfig cfg_;
     hal::Storage& storage_;
+
+    RpcEntry rpc_[COGITOR_IOT_MAX_RPC] = {};
+    uint8_t rpc_count_ = 0;
+    uint32_t request_seq_ = 0;
+    char uplink_json_[COGITOR_IOT_JSON_BUF] = {};
+    char rpc_resp_buf_[COGITOR_IOT_RESP_BUF] = {};
+    bool online_ = false;
 };
 
 } // namespace cogitor::iot

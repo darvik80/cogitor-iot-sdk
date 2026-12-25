@@ -3,6 +3,7 @@ add_library(cogitor_port_host STATIC
     src/system.cpp
     src/storage.cpp
     src/tcp_stream.cpp
+    src/udp_datagram.cpp
     src/gpio_uart.cpp)
 add_library(cogitor::port_host ALIAS cogitor_port_host)
 target_include_directories(cogitor_port_host PUBLIC
@@ -10,6 +11,18 @@ target_include_directories(cogitor_port_host PUBLIC
 target_link_libraries(cogitor_port_host PUBLIC cogitor::hal)
 target_compile_options(cogitor_port_host PRIVATE ${COGITOR_EMBEDDED_FLAGS})
 cogitor_configure_target(cogitor_port_host)
+
+if(COGITOR_ENABLE_DTLS)
+    if(NOT COGITOR_MBEDTLS_INCLUDE_DIRS)
+        message(FATAL_ERROR "COGITOR_MBEDTLS_INCLUDE_DIRS is required with COGITOR_ENABLE_DTLS=ON")
+    endif()
+    target_sources(cogitor_port_host PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../common/mbedtls_dtls.cpp)
+    target_include_directories(cogitor_port_host SYSTEM PRIVATE ${COGITOR_MBEDTLS_INCLUDE_DIRS})
+    if(COGITOR_MBEDTLS_LIBRARIES)
+        target_link_libraries(cogitor_port_host PUBLIC ${COGITOR_MBEDTLS_LIBRARIES})
+    endif()
+endif()
 
 if(WIN32)
     target_link_libraries(cogitor_port_host PUBLIC ws2_32)
