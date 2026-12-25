@@ -16,6 +16,7 @@ void Client::close() noexcept
     host_.clear();
     port_ = 0;
     reusable_ = false;
+    upgraded_ = false;
 }
 
 Status Client::open_if_needed(std::string_view host, uint16_t port) noexcept
@@ -97,6 +98,9 @@ Status Client::send_request(const Request& request, bool add_connection_close,
 Status Client::request(std::string_view host, uint16_t port, const Request& request,
                        Response& resp, BodySink sink) noexcept
 {
+    if (upgraded_) {
+        return Status::Busy;
+    }
     if (host.empty() || port == 0u) {
         return Status::InvalidArg;
     }
@@ -232,6 +236,94 @@ Status Client::request(std::string_view host, uint16_t port, const Request& requ
     } else {
         reusable_ = true;
     }
+    return Status::Ok;
+}
+
+Status Client::upgrade(std::string_view host, uint16_t port, const Request& request,
+                       Response& resp) noexcept
+{
+    if (upgraded_) {
+        return Status::Busy;
+    }
+    if (host.empty() || port == 0u || host.size() > host_.capacity) {
+        return host.size() > host_.capacity ? Status::Full : Status::InvalidArg;
+    }
+    if (request.version != Version::Http11) {
+        return Status::InvalidArg;
+    }
+    const std::string_view method = request.method_text();
+    if (!detail::is_token(method) || !detail::is_valid_target(request.target.view())) {
+        return Status::InvalidArg;
+    }
+    if (!request.body.empty()) {
+        return Status::InvalidArg;
+    }
+    const size_t host_count = request.headers.count("host");
+    std::string_view host_value;
+    if (host_count > 1u ||
+        (host_count == 1u && (!request.headers.get("host", host_value) || host_value.empty()))) {
+        return Status::InvalidArg;
+    }
+    if (host_count == 0u) {
+        return Status::InvalidArg;
+    }
+    if (request.headers.count("content-length") != 0u ||
+        request.headers.count("transfer-encoding") != 0u) {
+        return Status::InvalidArg;
+    }
+    std::string_view upgrade_value;
+    if (request.headers.count("upgrade") != 1u ||
+        !request.headers.get("upgrade", upgrade_value) || upgrade_value.empty() ||
+        !connection_has_token(request.headers, "upgrade")) {
+        return Status::InvalidArg;
+    }
+
+    Status st = open_if_needed(host, port);
+    if (st != Status::Ok) {
+        return st;
+    }
+    st = send_request(request, false, false, false);
+    if (st != Status::Ok) {
+        close();
+        return st;
+    }
+
+    int interim = 0;
+    for (;;) {
+        st = read_response_head(conn_, resp, opts_.io_timeout_ms);
+        if (st != Status::Ok) {
+            close();
+            return st;
+        }
+        if (resp.status >= 100u && resp.status < 200u && resp.status != 101u) {
+            if (++interim > 4) {
+                close();
+                return Status::ParseError;
+            }
+            continue;
+        }
+        break;
+    }
+    if (resp.status != 101u) {
+        close();
+        return Status::Ok;
+    }
+    if (resp.version != Version::Http11) {
+        close();
+        return Status::ParseError;
+    }
+    BodyFraming framing;
+    st = parse_body_framing(resp.headers, framing);
+    if (st != Status::Ok) {
+        close();
+        return st;
+    }
+    if (framing.kind != BodyKind::None) {
+        close();
+        return Status::ParseError;
+    }
+    reusable_ = false;
+    upgraded_ = true;
     return Status::Ok;
 }
 

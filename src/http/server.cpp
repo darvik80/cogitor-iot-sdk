@@ -225,6 +225,54 @@ Status RequestContext::send_text(uint16_t code, std::string_view reason,
     return finish();
 }
 
+Status RequestContext::send_upgrade(const Headers& headers) noexcept
+{
+    if (error_ != Status::Ok) {
+        return error_;
+    }
+    if (started_ || finished_) {
+        return Status::Busy;
+    }
+    if (req_.version != Version::Http11) {
+        return Status::InvalidArg;
+    }
+    if (body_.failure() != Status::Ok || !body_.complete()) {
+        return Status::InvalidArg;
+    }
+    if (headers.has("content-length") || headers.has("transfer-encoding")) {
+        return Status::InvalidArg;
+    }
+    std::string_view upgrade_value;
+    if (!connection_has_token(headers, "upgrade") ||
+        headers.count("upgrade") != 1u ||
+        !headers.get("upgrade", upgrade_value) || upgrade_value.empty()) {
+        return Status::InvalidArg;
+    }
+
+    Status st = detail::write_status_line(conn_, Version::Http11, 101u,
+                                          reason_phrase(101u));
+    if (st != Status::Ok) {
+        return record_error(st);
+    }
+    for (size_t i = 0; i < headers.size(); ++i) {
+        const Header h = headers.at(i);
+        st = detail::write_header(conn_, h.name, h.value);
+        if (st != Status::Ok) {
+            return record_error(st);
+        }
+    }
+    st = conn_.write_text("\r\n");
+    if (st != Status::Ok) {
+        return record_error(st);
+    }
+    started_ = true;
+    finished_ = true;
+    upgraded_ = true;
+    keep_alive_ = false;
+    code_ = 101u;
+    return Status::Ok;
+}
+
 Status RequestContext::begin_fixed(uint16_t code, std::string_view reason,
                                    const Headers& headers,
                                    uint64_t content_length) noexcept
@@ -599,6 +647,10 @@ Status Server::handle_connection(hal::Stream& stream) noexcept
 
         RequestContext ctx(conn, req, body, keep_alive);
         (void)dispatch(ctx);
+        if (ctx.upgraded_) {
+            stream.close();
+            return Status::Ok;
+        }
         if (!ctx.started_) {
             uint16_t code = status::InternalServerError;
             const Status failure = body.failure();

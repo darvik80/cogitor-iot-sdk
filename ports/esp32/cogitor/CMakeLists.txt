@@ -8,6 +8,7 @@ option(COGITOR_FS_SPIFFS "Build the SPIFFS filesystem backend on ESP32" ON)
 option(COGITOR_FS_LITTLEFS "Build the LittleFS filesystem backend on ESP32" OFF)
 option(COGITOR_EXTRA_HTTP "Build the optional native HTTP/1.1 client/server extra on ESP32" ON)
 option(COGITOR_EXTRA_OTA "Build the optional OTA update extra on ESP32" ON)
+option(COGITOR_EXTRA_WS "Build the optional WebSocket/SSE extra on ESP32" ON)
 set(COGITOR_FS_SPIFFS_DIR "$ENV{IDF_PATH}/components/spiffs/spiffs/src"
     CACHE PATH "SPIFFS source directory containing spiffs_nucleus.c")
 set(COGITOR_FS_LITTLEFS_DIR "" CACHE PATH
@@ -34,6 +35,25 @@ if(COGITOR_EXTRA_OTA)
         list(APPEND _cogitor_ota_srcs "../../../src/ota/http_downloader.cpp")
         list(APPEND _cogitor_ota_defs COGITOR_OTA_HAVE_HTTP=1)
     endif()
+endif()
+
+set(_cogitor_ws_srcs "")
+if(COGITOR_EXTRA_WS)
+    if(NOT COGITOR_EXTRA_HTTP)
+        message(FATAL_ERROR "COGITOR_EXTRA_WS on ESP32 requires COGITOR_EXTRA_HTTP=ON")
+    endif()
+    set(_cogitor_ws_srcs
+        "../../../src/ws/base64.cpp"
+        "../../../src/ws/sha1.cpp"
+        "../../../src/ws/utf8.cpp"
+        "../../../src/ws/authority.cpp"
+        "../../../src/ws/handshake.cpp"
+        "../../../src/ws/connection.cpp"
+        "../../../src/ws/client.cpp"
+        "../../../src/ws/server.cpp"
+        "../../../src/sse/parser.cpp"
+        "../../../src/sse/writer.cpp"
+        "../../../src/sse/client.cpp")
 endif()
 
 if(COGITOR_FS_LITTLEFS)
@@ -102,6 +122,7 @@ idf_component_register(
         ${_cogitor_fs_srcs}
         ${_cogitor_http_srcs}
         ${_cogitor_ota_srcs}
+        ${_cogitor_ws_srcs}
     INCLUDE_DIRS
         "../include"
         "../../../include"

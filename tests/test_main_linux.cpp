@@ -24,6 +24,9 @@ void http();
 #ifdef COGITOR_TEST_OTA
 void ota();
 #endif
+#ifdef COGITOR_TEST_WS
+void ws();
+#endif
 } // namespace tests
 
 int main()
@@ -50,6 +53,9 @@ int main()
 #endif
 #ifdef COGITOR_TEST_OTA
     tests::ota();
+#endif
+#ifdef COGITOR_TEST_WS
+    tests::ws();
 #endif
     std::printf("checks=%d failures=%d\n", test::g_checks, test::g_failures);
     return test::g_failures == 0 ? 0 : 1;

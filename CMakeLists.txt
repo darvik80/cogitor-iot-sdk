@@ -16,6 +16,7 @@ option(COGITOR_FS_LITTLEFS "Build the LittleFS filesystem backend" OFF)
 option(COGITOR_FS_SPIFFS "Build the SPIFFS filesystem backend" OFF)
 option(COGITOR_EXTRA_HTTP "Build the optional native HTTP/1.1 client/server extra" ON)
 option(COGITOR_EXTRA_OTA "Build the optional OTA update extra" ON)
+option(COGITOR_EXTRA_WS "Build the optional WebSocket/SSE extra" ON)
 set(COGITOR_LITTLEFS_DIR "" CACHE PATH
     "littlefs source directory containing lfs.c (required with COGITOR_FS_LITTLEFS=ON)")
 set(COGITOR_SPIFFS_DIR "" CACHE PATH
@@ -68,6 +69,12 @@ set(COGITOR_OTA_VERSION_MAX 32 CACHE STRING "OTA manifest version max bytes")
 set(COGITOR_OTA_MODULE_MAX 16 CACHE STRING "OTA module name max bytes")
 set(COGITOR_OTA_URL_MAX 512 CACHE STRING "OTA firmware URL max bytes")
 set(COGITOR_OTA_SHA256_MAX 64 CACHE STRING "OTA SHA-256 hex digest max bytes")
+set(COGITOR_WS_MAX_MESSAGE 1024 CACHE STRING "WebSocket assembled message max bytes")
+set(COGITOR_WS_CLOSE_REASON_MAX 123 CACHE STRING "WebSocket close reason max bytes (<=123)")
+set(COGITOR_SSE_LINE_MAX 768 CACHE STRING "SSE input line max bytes")
+set(COGITOR_SSE_EVENT_MAX 64 CACHE STRING "SSE event type max bytes")
+set(COGITOR_SSE_DATA_MAX 512 CACHE STRING "SSE event data max bytes")
+set(COGITOR_SSE_ID_MAX 128 CACHE STRING "SSE event id max bytes")
 
 if(COGITOR_FS_LITTLEFS OR COGITOR_FS_SPIFFS)
     enable_language(C)
@@ -194,6 +201,28 @@ if(COGITOR_EXTRA_OTA)
     endif()
     target_compile_options(cogitor_ota PRIVATE ${COGITOR_EMBEDDED_FLAGS})
     cogitor_configure_target(cogitor_ota)
+endif()
+
+if(COGITOR_EXTRA_WS)
+    if(NOT COGITOR_EXTRA_HTTP)
+        message(FATAL_ERROR "COGITOR_EXTRA_WS requires COGITOR_EXTRA_HTTP=ON")
+    endif()
+    add_library(cogitor_ws STATIC
+        src/ws/base64.cpp
+        src/ws/sha1.cpp
+        src/ws/utf8.cpp
+        src/ws/authority.cpp
+        src/ws/handshake.cpp
+        src/ws/connection.cpp
+        src/ws/client.cpp
+        src/ws/server.cpp
+        src/sse/parser.cpp
+        src/sse/writer.cpp
+        src/sse/client.cpp)
+    add_library(cogitor::ws ALIAS cogitor_ws)
+    target_link_libraries(cogitor_ws PUBLIC cogitor::http)
+    target_compile_options(cogitor_ws PRIVATE ${COGITOR_EMBEDDED_FLAGS})
+    cogitor_configure_target(cogitor_ws)
 endif()
 
 add_library(cogitor_app STATIC

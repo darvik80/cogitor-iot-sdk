@@ -64,6 +64,11 @@ if(TARGET cogitor::ota)
     list(APPEND COGITOR_EXTRA_TEST_LIBS cogitor::ota)
     list(APPEND COGITOR_EXTRA_TEST_DEFS COGITOR_TEST_OTA=1)
 endif()
+if(TARGET cogitor::ws)
+    list(APPEND COGITOR_EXTRA_TEST_SOURCES test_ws.cpp)
+    list(APPEND COGITOR_EXTRA_TEST_LIBS cogitor::ws)
+    list(APPEND COGITOR_EXTRA_TEST_DEFS COGITOR_TEST_WS=1)
+endif()
 
 # ---- Host (desktop) port tests --------------------------------------------
 add_executable(cogitor_tests

@@ -40,8 +40,19 @@ public:
     Status request(std::string_view host, uint16_t port, const Request& request,
                    Response& resp, BodySink sink = {}) noexcept;
 
+    /// Sends a protocol-upgrade request (HTTP/1.1 only, no body). On a 101
+    /// response the stream stays open, Connection keeps any bytes buffered
+    /// after the response head, and request()/upgrade() return Busy until
+    /// close(). On any non-101 response the head is parsed, resp is populated
+    /// and the stream is closed.
+    Status upgrade(std::string_view host, uint16_t port, const Request& request,
+                   Response& resp) noexcept;
+
     void close() noexcept;
     bool reusable() const noexcept { return reusable_; }
+    bool upgraded() const noexcept { return upgraded_; }
+    Connection& connection() noexcept { return conn_; }
+    hal::Stream& stream() noexcept { return stream_; }
 
 private:
     Status open_if_needed(std::string_view host, uint16_t port) noexcept;
@@ -55,6 +66,7 @@ private:
     FixedString<COGITOR_HTTP_HOST_MAX> host_{};
     uint16_t port_ = 0;
     bool reusable_ = false;
+    bool upgraded_ = false;
 };
 
 } // namespace cogitor::http

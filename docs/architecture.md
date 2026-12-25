@@ -1,6 +1,6 @@
 # Архитектура Cogitor IoT SDK
 
-Документ описывает структуру SDK, модель исполнения, протокольные отображения, опциональные адаптеры, нативный HTTP/1.1 extra, OTA-extra, подсистему моторов, файловые системы и блочные носители, платформенные порты и интеграцию netbridge. Все диаграммы выполнены в Mermaid.
+Документ описывает структуру SDK, модель исполнения, протокольные отображения, опциональные адаптеры, нативный HTTP/1.1 extra, OTA-extra, WebSocket/SSE extra, подсистему моторов, файловые системы и блочные носители, платформенные порты и интеграцию netbridge. Все диаграммы выполнены в Mermaid.
 
 ## Содержание
 
@@ -12,13 +12,14 @@
 6. [Адаптеры совместимости](#6-адаптеры-совместимости)
 7. [Нативный HTTP/1.1 extra](#7-нативный-http11-extra)
 8. [OTA-обновление (опциональный extra)](#8-ota-обновление-опциональный-extra)
-9. [Подсистема моторов](#9-подсистема-моторов)
-10. [Файловые системы и блочные носители](#10-файловые-системы-и-блочные-носители)
-11. [Платформенные порты](#11-платформенные-порты)
-12. [Интеграция netbridge](#12-интеграция-netbridge)
-13. [Бюджет памяти](#13-бюджет-памяти)
-14. [Безопасность](#14-безопасность)
-15. [Тестирование и матрица сборок](#15-тестирование-и-матрица-сборок)
+9. [WebSocket и SSE (опциональный extra)](#9-websocket-и-sse-опциональный-extra)
+10. [Подсистема моторов](#10-подсистема-моторов)
+11. [Файловые системы и блочные носители](#11-файловые-системы-и-блочные-носители)
+12. [Платформенные порты](#12-платформенные-порты)
+13. [Интеграция netbridge](#13-интеграция-netbridge)
+14. [Бюджет памяти](#14-бюджет-памяти)
+15. [Безопасность](#15-безопасность)
+16. [Тестирование и матрица сборок](#16-тестирование-и-матрица-сборок)
 
 ## 1. Назначение и инженерные инварианты
 
@@ -46,6 +47,7 @@ flowchart TB
         Adapters["adapters/<br/>AliCloud Alink · ThingsBoard<br/>опционально"]
         HTTP["http<br/>Client · Server · BodyReader<br/>опциональный extra"]
         OTA["ota<br/>Manifest · Updater · BlockDeviceTarget<br/>опциональный extra"]
+        WS["ws · sse<br/>WebSocket RFC 6455 · text/event-stream<br/>опциональный extra"]
     end
 
     subgraph Service["Сервисный уровень"]
@@ -81,6 +83,7 @@ flowchart TB
     App --> IoT
     App --> Motor
     HTTP --> HAL
+    WS -.->|COGITOR_EXTRA_WS=ON| HTTP
     OTA -.->|COGITOR_EXTRA_OTA=ON| HAL
     OTA -.->|COGITOR_EXTRA_HTTP=ON| HTTP
     IoT --> Proto
@@ -101,6 +104,7 @@ flowchart TB
 | `iot` | Транспортно-независимые каналы, `Session`, реализации `MqttTransport` и `CoapTransport` | `include/cogitor/iot/`, `src/iot/` |
 | `http` | Опциональный нативный HTTP/1.1: заголовки, разбор сообщений, потоковые тела, keep-alive клиент и сервер | `include/cogitor/http/`, `src/http/` |
 | `ota` | Опциональное OTA-обновление: манифест и URL, потоковый загрузчик, блочный target и синхронный updater с SHA-256 и прогрессом | `include/cogitor/ota/`, `src/ota/` |
+| `ws`, `sse` | Опциональные WebSocket RFC 6455 (handshake, framing, клиент/сервер поверх HTTP upgrade) и SSE (`text/event-stream`: парсер, писатель, блокирующий клиент) | `include/cogitor/ws/`, `include/cogitor/sse/`, `src/ws/`, `src/sse/` |
 | `motor` | Абстракция `Motor`, PID, ограничитель скорости, драйверы DC/шагового/сервопривода | `include/cogitor/motor/`, `src/motor/` |
 | `fs` | Единый API файловой системы, тома LittleFS и SPIFFS, SD-драйвер поверх `hal::Sdio` | `include/cogitor/fs/`, `src/fs/` |
 | `app` | Жизненный цикл сервисов, переподключение и служебные отчёты, RPC и телеметрия моторов | `include/cogitor/app/`, `src/app/` |
@@ -124,6 +128,7 @@ flowchart LR
     Http["cogitor_http"] -.->|COGITOR_EXTRA_HTTP=ON| Hal
     Ota["cogitor_ota"] -.->|COGITOR_EXTRA_OTA=ON| Hal
     Ota -.->|COGITOR_EXTRA_OTA=ON, COGITOR_EXTRA_HTTP=ON| Http
+    Ws["cogitor_ws"] -.->|COGITOR_EXTRA_WS=ON| Http
     Lfs["cogitor_littlefs<br/>LFS_NO_MALLOC"] -.->|COGITOR_FS_LITTLEFS=ON| Fs
     Spiffs["cogitor_spiffs"] -.->|COGITOR_FS_SPIFFS=ON| Fs
     App["cogitor_app"] --> Iot
@@ -147,6 +152,13 @@ flowchart LR
 | `COGITOR_ADAPTER_THINGSBOARD` | `OFF` | Сборка адаптера ThingsBoard |
 | `COGITOR_EXTRA_HTTP` | `ON` | Сборка опционального нативного HTTP/1.1 клиента и сервера (`cogitor_http`) |
 | `COGITOR_EXTRA_OTA` | `ON` | Сборка опционального OTA-extra (`cogitor_ota`); при `COGITOR_EXTRA_HTTP=ON` в неё также входит `HttpDownloader` |
+| `COGITOR_EXTRA_WS` | `ON` | Сборка опционального WebSocket/SSE extra (`cogitor_ws`); требует `COGITOR_EXTRA_HTTP=ON`, иначе конфигурация завершается ошибкой |
+| `COGITOR_WS_MAX_MESSAGE` | `1024` | Максимальный размер собираемого WebSocket-сообщения, байт |
+| `COGITOR_WS_CLOSE_REASON_MAX` | `123` | Максимальная длина reason в close-кадре (не более 123), байт |
+| `COGITOR_SSE_LINE_MAX` | `768` | Максимальная длина входной строки SSE, байт |
+| `COGITOR_SSE_EVENT_MAX` | `64` | Максимальная длина имени события SSE, байт |
+| `COGITOR_SSE_DATA_MAX` | `512` | Максимальный размер data события SSE с учётом переводов строк, байт |
+| `COGITOR_SSE_ID_MAX` | `128` | Максимальная длина last-event-id SSE, байт |
 | `COGITOR_OTA_VERSION_MAX` | `32` | Максимальная длина версии в манифесте OTA, байт |
 | `COGITOR_OTA_MODULE_MAX` | `16` | Максимальная длина имени модуля OTA, байт |
 | `COGITOR_OTA_URL_MAX` | `512` | Максимальная длина URL прошивки в манифесте, байт |
@@ -168,9 +180,11 @@ flowchart LR
 
 Цель `cogitor_ota` (алиас `cogitor::ota`) собирается при `COGITOR_EXTRA_OTA=ON`, линкуется с `cogitor::hal` и не входит в ядро приложения. Её движок (`manifest`, `target`, `updater`) не зависит от HTTP; только при `COGITOR_EXTRA_HTTP=ON` в цель добавляется `src/ota/http_downloader.cpp`, она линкуется с `cogitor::http` и публикует макрос `COGITOR_OTA_HAVE_HTTP=1`. Заголовок `cogitor/ota/ota.hpp` условно включает `http_downloader.hpp` по этому макросу.
 
+Цель `cogitor_ws` (алиас `cogitor::ws`) собирается при `COGITOR_EXTRA_WS=ON`, линкуется с `cogitor::http` и не входит в ядро приложения. Она объединяет реализации `ws` (RFC 6455 handshake, framing, клиент и сервер поверх HTTP upgrade) и `sse` (`text/event-stream`: парсер, писатель, блокирующий клиент). При `COGITOR_EXTRA_WS=ON` и `COGITOR_EXTRA_HTTP=OFF` конфигурация CMake завершается фатальной ошибкой, поскольку upgrade-клиент и сервер используют `http::Client`/`http::Server`.
+
 Цель `cogitor_fs` собирается всегда (в неё входит платформенно-независимый `SdCardBlockDevice`) и зависит от `cogitor_hal`. Бэкенды `LittleFsVolume` и `SpiffsVolume` подключаются опциями `COGITOR_FS_LITTLEFS` и `COGITOR_FS_SPIFFS`: в этом случае к сборке добавляется язык C для исходников файловых систем, а макросы `COGITOR_FS_HAVE_LITTLEFS`/`COGITOR_FS_HAVE_SPIFFS` публикуются для потребителей. Внешние исходники не копируются в репозиторий, а пути к ним передаются через CMake-кэш.
 
-ESP32 собирается не корневым CMake, а как компонент ESP-IDF `ports/esp32/cogitor`: его `CMakeLists.txt` перечисляет исходники ядра, протоколов, IoT, моторов, приложений и платформенные реализации, а `MBEDTLS_PSK_MAX_LEN=64` задаётся для mbedTLS. Исходники HTTP подключаются в компонент опцией `COGITOR_EXTRA_HTTP` (по умолчанию `ON`), а исходники OTA — опцией `COGITOR_EXTRA_OTA` (по умолчанию `ON`); `http_downloader.cpp` и `COGITOR_OTA_HAVE_HTTP=1` появляются только при включённых обоих extra.
+ESP32 собирается не корневым CMake, а как компонент ESP-IDF `ports/esp32/cogitor`: его `CMakeLists.txt` перечисляет исходники ядра, протоколов, IoT, моторов, приложений и платформенные реализации, а `MBEDTLS_PSK_MAX_LEN=64` задаётся для mbedTLS. Исходники HTTP подключаются в компонент опцией `COGITOR_EXTRA_HTTP` (по умолчанию `ON`), OTA — опцией `COGITOR_EXTRA_OTA` (по умолчанию `ON`), а WebSocket/SSE — опцией `COGITOR_EXTRA_WS` (по умолчанию `ON`, требует `COGITOR_EXTRA_HTTP=ON`); `http_downloader.cpp` и `COGITOR_OTA_HAVE_HTTP=1` появляются только при включённых обоих extra.
 
 ## 4. Модель исполнения
 
@@ -502,7 +516,7 @@ flowchart LR
 - `ClientOptions` задаёт таймауты подключения и ввода-вывода, лимит размера тела ответа и разрешение keep-alive. `Client::request()` открывает или переиспользует поток, отправляет запрос, разбирает финальный заголовок ответа и передаёт тело в `BodySink` (или вычитывает и отбрасывает его, если sink не задан).
 - Для HTTP/1.1 вызывающий обязан передать ровно один непустой `Host`; пустой/дублирующийся `Host` и некорректные method/target/version отклоняются до отправки. При смене хоста или порта соединение переоткрывается.
 - Клиент сам управляет фреймингом: заголовки `Content-Length` и `Transfer-Encoding` от вызывающего запрещены (возвращается `InvalidArg`). `Content-Length` добавляется автоматически для непустого тела и для `POST`/`PUT`/`PATCH`, `Connection` формируется по версии и настройкам keep-alive.
-- Промежуточные ответы `1xx` пропускаются (до четырёх подряд); `101 Switching Protocols` возвращает `Unsupported`. Для `HEAD`, `1xx`, `204` и `304` тело не читается; для ответа без `Content-Length`/`Transfer-Encoding` тело читается до закрытия потока.
+- Промежуточные ответы `1xx` пропускаются (до четырёх подряд); в обычном `request()` ответ `101 Switching Protocols` возвращает `Unsupported`. Для протоколов обновления предусмотрен отдельный `Client::upgrade()`: он отправляет запрос с `Upgrade`/`Connection: upgrade` и пустым телом, принимает `101` без тела, сохраняет уже буферизованные после заголовка байты и оставляет поток открытым (`upgraded() == true`); последующие `request()` до `close()` возвращают `Busy`. Для `HEAD`, `1xx`, `204` и `304` тело не читается; для ответа без `Content-Length`/`Transfer-Encoding` тело читается до закрытия потока.
 - Соединение остаётся пригодным для следующего запроса (`reusable() == true`) только если запрос и ответ допускают keep-alive, тело полностью прочитано и не было close-delimited. Любая ошибка валидации, таймаут, ошибка sink или обрыв потока закрывает соединение.
 
 ### 7.2 Сервер
@@ -547,14 +561,14 @@ sequenceDiagram
 - `Expect: 100-continue` (без учёта регистра, только HTTP/1.1) подтверждается промежуточным `HTTP/1.1 100 Continue\r\n\r\n` перед вызовом обработчика.
 - Обработчик читает тело потоково через `RequestContext::read_body()` и может отбросить его `discard_body()`. Если к моменту начала ответа тело не дочитано или не отброшено, сервер принудительно закрывает соединение (`Connection: close`), чтобы не нарушить фрейминг следующего запроса.
 - Ответ отправляется как фиксированный (`send()`, `begin_fixed()` + `write()` + `finish()`) или chunked (`begin_chunked()`). На HTTP/1.0 chunked-ответ преобразуется в close-delimited и требует закрытия соединения. Для `HEAD` и статусов `204`/`304` тело подавляется, при этом `Content-Length` для `HEAD` сохраняет описанный размер.
-- Заголовки `Content-Length`, `Transfer-Encoding` и `Connection` зарезервированы за сервером: попытка передать их в `Headers` даёт `InvalidArg`. Код ответа должен быть в диапазоне `200..599`, reason и `Content-Type` проверяются на допустимые символы и длину. Запись сверх `content_length` даёт `Full`, недозапись перед `finish()` — `InvalidArg`.
+- Заголовки `Content-Length`, `Transfer-Encoding` и `Connection` зарезервированы за сервером: попытка передать их в `Headers` даёт `InvalidArg`. Код ответа должен быть в диапазоне `200..599`, reason и `Content-Type` проверяются на допустимые символы и длину. Исключение для Connection/Upgrade — `RequestContext::send_upgrade()`: он отправляет `101 Switching Protocols` с переданными заголовками (без `Content-Length`/`Transfer-Encoding`), помечает соединение переключённым и заставляет `Server` закрыть поток после возврата обработчика. Запись сверх `content_length` даёт `Full`, недозапись перед `finish()` — `InvalidArg`.
 - По умолчанию HTTP/1.1-соединение переиспользуется; HTTP/1.0 — только при явном `Connection: keep-alive` и без close-delimited тела. Лимит запросов на соединение задаёт `max_requests_per_connection`; простой потока завершает обслуживание штатно, таймаут на частично полученных заголовках или теле даёт `408`.
 
 ### 7.3 Фрейминг и встраиваемые ограничения
 
 - Разбор строгий: одна стартовая строка с одиночными пробелами, только CRLF, без obs-fold, допустимые токены методов и target, ограниченные размеры строк и заголовков. Дублирующиеся или конфликтующие `Content-Length`/`Transfer-Encoding` считаются ошибкой разбора, неизвестный transfer coding — `Unsupported`; размеры chunk и переполнения проверяются до чтения данных.
 - Протокольные ошибки до маршрутизации отправляются с `Connection: close`; автоматические `404`/`405`/`501` сохраняют согласованный keep-alive, если запрос был корректен.
-- HTTP-код использует только фиксированные буферы и массивы: без `std::string`, динамических контейнеров, исключений, RTTI и изменяемых статиков. Ёмкости задаются макросами `COGITOR_HTTP_*` (см. [Бюджет памяти](#13-бюджет-памяти)); цель `cogitor_http` собирается с теми же встроенными флагами, что и ядро.
+- HTTP-код использует только фиксированные буферы и массивы: без `std::string`, динамических контейнеров, исключений, RTTI и изменяемых статиков. Ёмкости задаются макросами `COGITOR_HTTP_*` (см. [Бюджет памяти](#14-бюджет-памяти)); цель `cogitor_http` собирается с теми же встроенными флагами, что и ядро.
 
 ## 8. OTA-обновление (опциональный extra)
 
@@ -677,7 +691,76 @@ sequenceDiagram
 
 **Ограничения исполнения.** `Updater` и `HttpDownloader` не используют кучу, исключения, RTTI и потоки; все буферы фиксированы (`COGITOR_OTA_*`, `COGITOR_HTTP_*`). `install()` блокирует вызывающий поток на время сетевых операций, поэтому его запускают из задачи `core::Loop` или отдельного рабочего контекста платформы, не допуская одновременного использования одного `Updater`/`FirmwareTarget` из двух мест. Отмена не прерывает блокирующее чтение сокета мгновенно: она проверяется по мере поступления чанков; таймауты чтения задаются `http::ClientOptions`.
 
-## 9. Подсистема моторов
+## 9. WebSocket и SSE (опциональный extra)
+
+`ws` и `sse` входят в цель `cogitor_ws` (алиас `cogitor::ws`), которая собирается при `COGITOR_EXTRA_WS=ON` и линкуется с `cogitor::http`. Оба компонента работают поверх `http::Connection` и `hal::Stream`/`hal::TlsStream` и не входят в `cogitor_app`, `cogitor_iot` или адаптеры. Для WebSocket базовый `http::Client` получил метод `upgrade()`, а `http::RequestContext` — `send_upgrade()`: они отправляют и принимают `101 Switching Protocols`, сохраняют байты, уже прочитанные после заголовка ответа, и оставляют поток открытым для последующего обмена кадрами.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as ws::WebSocketClient
+    participant H as http::Client / http::Server
+    participant S as ws::WebSocketServer
+    participant RH as Обработчик
+    C->>H: GET + Upgrade: websocket + Connection: Upgrade<br/>Sec-WebSocket-Key + Sec-WebSocket-Version: 13
+    H->>S: RequestContext
+    S->>S: проверка метода, версии, Host, Upgrade, версии 13 и ключа
+    S->>H: send_upgrade(101, Upgrade, Connection, Sec-WebSocket-Accept)
+    H-->>C: HTTP/1.1 101 Switching Protocols
+    S->>RH: handler(Connection, request)
+    loop Кадры RFC 6455
+        C->>S: masked Text/Binary/Ping/Close
+        S-->>C: frame text/binary/pong/close
+    end
+    RH-->>S: возврат
+    S->>C: Normal close (если соединение ещё открыто)
+```
+
+| Компонент | Назначение |
+| --- | --- |
+| `handshake.hpp` | Проверка `Sec-WebSocket-Key` (канонический base64 ровно 16 байт), генерация ключа, вычисление `Sec-WebSocket-Accept` |
+| `Connection` | RFC 6455 framing-движок поверх уже upgraded `http::Connection`: роль, маскирование, длины, fragmentation, control-кадры, close handshake, UTF-8 и лимит сообщения |
+| `WebSocketClient` | Блокирующий клиент поверх `hal::Stream`: HTTP/1.1 upgrade, проверка ответа 101, отправка и приём сообщений |
+| `WebSocketServer` | Обработчик GET-маршрута `http::Server`: валидация upgrade-запроса, ответ 101 и вызов пользовательского `WebSocketHandler` |
+| `sse::Parser` | Инкрементальный парсер `text/event-stream` с фиксированными буферами |
+| `sse::Writer` | Сериализация SSE-полей и событий в `http::Connection` или пользовательский sink |
+| `sse::Client` | Блокирующий SSE-клиент поверх `hal::Stream`: GET, разбор `200 text/event-stream` и потоковая выдача событий |
+
+### 9.1 Handshake и HTTP upgrade
+
+- `WebSocketClient::connect()` формирует `Host` (с IPv6-скобками и портом), `Upgrade: websocket`, `Connection: Upgrade`, случайный `Sec-WebSocket-Key` и `Sec-WebSocket-Version: 13`; необязательный `subprotocol` передаётся как один токен в `Sec-WebSocket-Protocol`. Пользовательские `extra_headers` копируются до обязательных заголовков; зарезервированные имена (`Host`, `Upgrade`, `Connection`, `Sec-WebSocket-*`, `Content-Length`, `Transfer-Encoding`) отклоняются с `InvalidArg`.
+- Ответ должен быть `101` по HTTP/1.1, без тела, с единственным `Upgrade: websocket`, токеном `upgrade` в `Connection`, единственным `Sec-WebSocket-Accept`, равным `Base64(SHA1(key + GUID))`, и без `Sec-WebSocket-Extensions`. Если запрошен subprotocol, сервер обязан вернуть ровно одно совпадающее значение; несовпадение или дубликат — `ParseError`. Не-101 ответы возвращают `Unsupported`, ошибки транспорта/разбора — соответствующий `Status`.
+- `WebSocketServer::on_request()` рассчитан на регистрацию GET-маршрута в `http::Server`. Не-GET даёт `405` с `Allow: GET`; HTTP/1.0, дублирующийся `Host`, неполное тело, отсутствие/дублирование `Upgrade` или `Connection: upgrade` — `400`. Отсутствующая или отличная от `13` версия протокола даёт `426 Upgrade Required` с `Sec-WebSocket-Version: 13`, а дубликат `Sec-WebSocket-Version` — `400`; отсутствующий, дублирующийся или неканонический ключ — `400`.
+- После `101` сервер создаёт `ws::Connection` с ролью `Server`, передаёт его обработчику вместе с исходным `http::Request` и закрывает базовый поток после возврата обработчика. Если обработчик оставил соединение открытым и не отправил close, сервер отправляет close с кодом `1000`.
+
+### 9.2 Кадры, фрагментация и close handshake
+
+- `ws::Connection` — платформенно-независимый framing-движок. Клиент маскирует исходящие кадры и отвергает маскированные входящие, сервер делает наоборот; нарушение даёт протокольный close `1002`.
+- Проверяются RSV-биты (расширения не поддерживаются), известные opcode, каноническая длина 7/16/64 бит, ограничения control-кадров (FIN, payload не более 125 байт) и допустимость кодов close. Текст и reason close-кадра проверяются на корректный UTF-8; ошибки дают close `1007`, переполнение `COGITOR_WS_MAX_MESSAGE` — `1009`.
+- `receive()` собирает фрагментированные сообщения в фиксированный буфер, допускает control-кадры между фрагментами, автоматически отвечает `pong` на `ping` и возвращает `MessageView`, действительный до следующего вызова `receive()`. При получении close соединение отправляет эхо-close с тем же кодом (reason обрезается до `COGITOR_WS_CLOSE_REASON_MAX`) и возвращает `Closed`; причина и код доступны через `close_code()`/`close_reason()`.
+- `send_text()`, `send_binary()`, `send_ping()`, `send_pong()`, `send_close()` и `send_close_empty()` после отправленного/полученного close или фатальной ошибки возвращают `Closed`. Таймаут на простое соединение не фатален; таймаут посреди кадра или заголовка завершает соединение ошибкой.
+
+### 9.3 Блокирующий WebSocket-клиент
+
+`WebSocketClient` владеет `http::Client`, настроенным без keep-alive, и `ws::Connection` с ролью клиента. После успешного `connect()` методы отправки делегируют кадры движку, а `receive()` при любой ошибке, кроме `Timeout`, помечает соединение закрытым. `close()` немедленно закрывает транспорт без генерации close-кадра. Как и остальные блокирующие компоненты, клиент не использует кучу, исключения, RTTI и потоки; все буферы фиксированы (`COGITOR_WS_*`, `COGITOR_HTTP_*`).
+
+### 9.4 SSE: парсер и писатель
+
+`sse::Parser::feed()` принимает произвольные фрагменты байтов, поэтому строка или событие могут пересекать границы вызовов:
+
+- Начальный UTF-8 BOM (`EF BB BF`) отбрасывается, даже если его байты пришли разными чанками; переводы строк распознаются как CR, LF и CRLF, включая разрыв CRLF между чанками.
+- Строки-комментарии (`:`) игнорируются; поля `event`, `data`, `id`, `retry` разбираются с удалением одного ведущего пробела после двоеточия. Неизвестные поля игнорируются.
+- Несколько строк `data` одного события соединяются через `\n`; пустая строка диспатчит событие, только если было хотя бы одно поле `data`. Без поля `event` тип события равен `"message"`. Пустое поле или отсутствие `id` не сбрасывает сохранённый `last_event_id`; `id`, содержащий NUL, игнорируется.
+- `retry` принимает только десятичные цифры и насыщается до `UINT32_MAX`; некорректное значение не меняет прежний `retry_ms`. Переполнение строки, имени события, данных или id переводит парсер в липкий `Full`, и последующие `feed()` возвращают ту же ошибку до `reset()`.
+- `EventHandler` — `function_ref<void(const EventView&)>`; `EventView` указывает в буферы парсера и действителен до следующего `feed()`. `last_event_id()`, `has_last_event_id()`, `retry_received()` и `retry_ms()` доступны после диспатча.
+
+`sse::Writer` пишет поля через `http::Connection` или `Sink` (`function_ref<Status(std::span<const uint8_t>)>`, например `cogitor::bind` на `http::RequestContext::write`). `write_comment()`, `write_retry()`, `write_id()` и `write_event()` проверяют CR/LF/NUL до первой записи; многострочные `data` разбиваются на несколько строк `data:`, а `write_event()` завершает событие пустой строкой.
+
+### 9.5 Блокирующий SSE-клиент
+
+`sse::Client::open()` отправляет `GET` с `Host`, `Accept: text/event-stream`, `Cache-Control: no-cache` и необязательным `Last-Event-ID`, проверяет `200 OK` и медиатип `text/event-stream` (параметры после `;` допускаются). Тело декодируется инкрементально для `Content-Length`, `chunked` (с расширениями и trailers) и close-delimited ответов. `receive()` возвращает по одному событию; `EventView` копируется во внутренние `FixedString` клиента и остаётся валидным до следующего вызова. Таймаут простоя не закрывает соединение и сохраняет состояние фрейминга и парсера; после завершения потока или close-delimited конца `receive()` возвращает `Closed`. Парсерные `last_event_id()`/`retry_ms()` остаются доступны для переподключения с `Last-Event-ID`. Дублирование или некорректные `Transfer-Encoding`/`Content-Length`, ошибки chunk-фрейминга и trailers переводят клиент в липкую ошибку.
+
+## 10. Подсистема моторов
 
 `motor::Motor` задаёт общий контракт (состояние, режим, неисправности, позиция, скорость, скважность, возможности). `app::MotorService` регистрирует моторы по строковому id (не более `COGITOR_MOTOR_MAX_MOTORS`), опрашивает их по таймеру `Loop` и публикует снимок состояния в телеметрию.
 
@@ -710,7 +793,7 @@ flowchart TB
 - Коды ошибок RPC: `400` — некорректные параметры, `404` — мотор не найден, `409` — активна неисправность, `501` — неподдерживаемая возможность, `503` — сервис не запущен.
 - `DcMotor` поддерживает замкнутые контуры скорости/позиции через PID и `VelocityRamp`; `StepperMotor` ограничивает скорость/ускорение и отслеживает позицию по выданным импульсам; `ServoMotor` управляет шириной импульса.
 
-## 10. Файловые системы и блочные носители
+## 11. Файловые системы и блочные носители
 
 Хранилище разделено на два контракта: `hal::BlockDevice` описывает байтово-адресуемый блочный носитель (flash-раздел или SD-карту), а `fs::FileSystem` — транспортно-независимую файловую систему поверх такого носителя. Прикладной код работает только с `fs::FileSystem` и не зависит от конкретного бэкенда.
 
@@ -767,7 +850,7 @@ if (card.init() == cogitor::Status::Ok) {
 }
 ```
 
-## 11. Платформенные порты
+## 12. Платформенные порты
 
 ```mermaid
 flowchart LR
@@ -791,7 +874,7 @@ flowchart LR
 
 Требования к STM32-порту и netbridge задаются через CMake-переменные и toolchain-файл; пути к внешним SDK не зашиты в исходники и передаются извне (например, `COGITOR_NETBRIDGE_DIR`, `COGITOR_MBEDTLS_*`, каталоги CMSIS/FreeRTOS/lwIP через кэш CMake).
 
-## 12. Интеграция netbridge
+## 13. Интеграция netbridge
 
 Netbridge предоставляет устройству сетевой интерфейс, поверх которого работают штатные сокеты и MQTT/CoAP. На ESP32 интеграция оформлена как сервис `app::NetbridgeEsp32`, на STM32 — как библиотека `cogitor_netbridge_stm32` с сервисом `app::NetbridgeStm32`.
 
@@ -826,7 +909,7 @@ flowchart LR
 - **Порядок запуска.** В обоих примерах `ServiceManager` добавляет netbridge первым, а `IotService` — с маской зависимости `1u`. `IotService` получает `NetUp`/`NetDown` и не начинает подключение, пока сеть недоступна.
 - **Пример приложения.** `examples/netbridge/netbridge_example_app.hpp` собирает `Loop`, `mqtt::Client`, `MqttTransport`, `Session` и `IotService`, регистрирует RPC `ping` и периодическую телеметрию.
 
-## 13. Бюджет памяти
+## 14. Бюджет памяти
 
 Значения по умолчанию задаются в корневом `CMakeLists.txt` и попадают в сгенерированный `cogitor/core/config_generated.hpp`; `include/cogitor/core/config.hpp` использует их, а при отсутствии заголовка — безопасные значения по умолчанию.
 
@@ -872,8 +955,14 @@ flowchart LR
 | `COGITOR_OTA_MODULE_MAX` | 16 | Максимальная длина имени модуля OTA, байт |
 | `COGITOR_OTA_URL_MAX` | 512 | Максимальная длина URL прошивки в манифесте, байт |
 | `COGITOR_OTA_SHA256_MAX` | 64 | Длина SHA-256 в hex; статически проверяется равенство 64 |
+| `COGITOR_WS_MAX_MESSAGE` | 1024 | Максимальный размер собираемого WebSocket-сообщения, байт |
+| `COGITOR_WS_CLOSE_REASON_MAX` | 123 | Максимальная длина reason в close-кадре; статически проверяется `<= 123` |
+| `COGITOR_SSE_LINE_MAX` | 768 | Максимальная длина входной строки SSE, байт |
+| `COGITOR_SSE_EVENT_MAX` | 64 | Максимальная длина имени события SSE, байт |
+| `COGITOR_SSE_DATA_MAX` | 512 | Максимальный размер data события SSE с учётом переводов строк, байт |
+| `COGITOR_SSE_ID_MAX` | 128 | Максимальная длина last-event-id SSE, байт |
 
-## 14. Безопасность
+## 15. Безопасность
 
 - **CoAP по умолчанию использует DTLS-PSK.** Конструктор `CoapTransport(hal::DtlsDatagram&, ...)` требует `CoapSecurity::DtlsPsk`; обычный UDP возможен только через отдельный конструктор с `Datagram&` и явным `CoapSecurity::PlainUdp`.
 - **Производные PSK.** Если `CoapTransportOptions::psk` не задан, ключом служат 64 ASCII-символа hex от `SHA-256(access_token)`; identity по умолчанию — `<product>.<device>`.
@@ -882,13 +971,15 @@ flowchart LR
 - **TLS для HTTP.** `http::Client` и `http::Server` не реализуют TLS самостоятельно и работают поверх переданного `hal::Stream`; для HTTPS используется `hal::TlsStream` (CA/SNI или PSK). Сервер обрабатывает уже установленное соединение, поэтому приём сокетов, аутентификация и завершение TLS остаются за приложением и платформенным портом.
 - **Целостность OTA и границы доверия.** `ota::Updater` проверяет SHA-256 всего образа до вызова `finish()`, а `parse_manifest()`/`parse_url()` строго валидируют поля и отклоняют не-URL режимы (включая `mqtt`), userinfo, фрагменты и недопустимые символы. Загрузчик принимает только `200 OK`, не следует редиректам и не передаёт тела неуспешных ответов в target. Для HTTPS используется `hal::TlsStream`; сам загрузчик TLS не реализует. SDK проверяет целостность, но не подпись и не защиту от отката версии: источник манифеста должен быть аутентифицирован сессией, а `max_image_bytes`, регион `BlockDeviceTarget` и проверка `size` ограничивают объём записи. `BlockDeviceTarget` не стирает данные при `abort()`; решение о применении и переключении банков остаётся за платформой/bootloader.
 - **Строгий HTTP-фрейминг.** Дублирующиеся или конфликтующие `Content-Length`/`Transfer-Encoding`, неизвестные transfer coding, obs-fold и нестрогие переводы строк отклоняются; заголовки `Content-Length`, `Transfer-Encoding` и `Connection` принадлежат только клиенту/серверу. Лимиты `max_body_bytes`, размеров заголовков и маршрутов ограничивают расход памяти на недоверенный ввод. Это снижает поверхность атак класса request smuggling, но не заменяет аутентификацию и TLS на границе.
+- **WebSocket handshake и кадры.** Клиент проверяет `Sec-WebSocket-Accept` как `Base64(SHA1(key + GUID))`, единственность `Upgrade`/`Sec-WebSocket-Accept`, HTTP/1.1 и отсутствие расширений; сервер принимает только GET/HTTP/1.1 с корректным `Host`, `Connection: upgrade`, `Upgrade: websocket`, версией `13` и каноническим ключом. Нарушения маскирования по роли, RSV-битов, канонических длин, control-кадров и UTF-8 завершаются протокольным close (`1002`/`1007`/`1009`), а сборка сообщений ограничена `COGITOR_WS_MAX_MESSAGE`. Расширения (включая compression) не поддерживаются; TLS для `wss://` обеспечивается передачей `hal::TlsStream`. Приложение отвечает за аутентификацию и авторизацию апгрейда в обработчике/маршруте.
+- **SSE-ввод и вывод.** Парсер и клиент ограничивают длину строки, события, данных и id фиксированными ёмкостями и переходят в липкую ошибку при переполнении; `Writer` до записи отклоняет CR/LF/NUL, предотвращая инъекцию полей. `sse::Client` принимает только `200 OK` с медиатипом `text/event-stream`; для HTTPS используется `hal::TlsStream`. Содержимое событий остаётся недоверенными данными и должно валидироваться приложением.
 - **Хранение секретов.** `hal::Storage` (NVS на ESP32, файловое/памятное хранилище на других портах) используется для конфигурации и учётных данных; ключи не выводятся в логи и не должны попадать в примеры и репозиторий.
 - **Сверка времени.** NTP-смещение применяется только при настроенном `epoch_clock` и только если измеренный RTT не превышает 30 секунд; иначе ответ игнорируется.
 - **Сетевые события.** `IotService` останавливает сессию при `NetDown`, сбрасывает NTP/метрики и возобновляет подключение с backoff после восстановления сети.
 
-## 15. Тестирование и матрица сборок
+## 16. Тестирование и матрица сборок
 
-Host-тесты не требуют оборудования: HAL-порты представлены фейками, а MQTT/CoAP-взаимодействие проходит через детерминированный `FakeStream` и управляемые часы. Интеграционные тесты MQTT, AliCloud и ThingsBoard поднимают реальные `Session`, `IotService`, транспорты и `MqttTransport`/`AlinkTransport`/`ThingsBoardTransport` поверх `FakeStream`, проверяя топики, форматы пакетов, RPC, атрибуты, NTP, логи, метрики, потерю связи, переподключение и остановку. Тесты HTTP работают поверх детерминированного `TestStream` с управляемыми чтениями, обрывами и ошибками записи и проверяют как точный проводной формат, так и сценарии клиент-сервер. Тесты OTA используют `FakeDownloader`, `FakeTarget`, `ScriptedBlockDevice`, `MemoryBlockDevice` и тот же `TestStream`: они покрывают разбор манифеста/URL, геометрию и ошибки блочного target, все исходы updater, отмену и повторное использование, а при `COGITOR_OTA_HAVE_HTTP` — HTTP-загрузчик и сквозной сценарий `Updater + HttpDownloader + BlockDeviceTarget`.
+Host-тесты не требуют оборудования: HAL-порты представлены фейками, а MQTT/CoAP-взаимодействие проходит через детерминированный `FakeStream` и управляемые часы. Интеграционные тесты MQTT, AliCloud и ThingsBoard поднимают реальные `Session`, `IotService`, транспорты и `MqttTransport`/`AlinkTransport`/`ThingsBoardTransport` поверх `FakeStream`, проверяя топики, форматы пакетов, RPC, атрибуты, NTP, логи, метрики, потерю связи, переподключение и остановку. Тесты HTTP работают поверх детерминированного `TestStream` с управляемыми чтениями, обрывами и ошибками записи и проверяют как точный проводной формат, так и сценарии клиент-сервер. Тесты OTA используют `FakeDownloader`, `FakeTarget`, `ScriptedBlockDevice`, `MemoryBlockDevice` и тот же `TestStream`: они покрывают разбор манифеста/URL, геометрию и ошибки блочного target, все исходы updater, отмену и повторное использование, а при `COGITOR_OTA_HAVE_HTTP` — HTTP-загрузчик и сквозной сценарий `Updater + HttpDownloader + BlockDeviceTarget`. Тесты WebSocket/SSE работают поверх того же `TestStream`: проверяются точный формат upgrade-запросов/ответов, кадры всех длин и ролей, фрагментация, protocol/close-коды, таймауты, handshake-ошибки клиента и сервера, SSE-парсер на границах чанков и все режимы фрейминга тела SSE-клиента.
 
 | Тест | Что проверяет |
 | --- | --- |
@@ -901,16 +992,17 @@ Host-тесты не требуют оборудования: HAL-порты п�
 | `test_fs` | `MemoryBlockDevice`, SD-драйвер (SDHC/SDSC, последовательность команд, RMW, стирание, таймауты, ошибки шины), LittleFS и SPIFFS (общий набор операций, персистентность, форматирование, переполнение, повреждённый/пустой носитель, инъекция ошибок, валидация геометрии, интеграция с SD) |
 | `test_http` | `Headers`, разбор/сериализация сообщений, `BodyReader`; `http::Client` (Host/фрейминг/keep-alive/валидация/1xx/сжатые и chunked ответы, ошибки, лимиты тела); `http::Server` (маршруты, 404/405/501/431/417/413/408, `Expect: 100-continue`, pipelining, чтение/отбрасывание тела, fixed/chunked/close-delimited ответы, HEAD/204/304, ограничения и некорректные вызовы API, roundtrip с клиентом) |
 | `test_ota` | `parse_manifest`/`parse_url` (все поля, типы, переполнения, IPv6, порты, схемы, недопустимые символы), SHA-256 хелперы; `BlockDeviceTarget` (геометрия, границы региона, стирание/программирование/`sync`, ошибки, `abort`/повтор); `Updater` (успех, `progress_step`, неизвестный размер, `max_image_bytes`, несовпадения размеров и SHA, ошибки target/downloader, отмена во всех точках, `Busy`/реентерабельность, повторное использование); `HttpDownloader` (Host/порт/IPv6, 200/chunked/close-delimited/1xx, не-200 и редиректы, ошибки потока и sink, keep-alive) и сквозной сценарий OTA поверх `MemoryBlockDevice` |
+| `test_ws` | HTTP upgrade (клиент/сервер, валидация запросов и ответов, сохранение байтов после 101, повторный `request()` → `Busy`); WS helpers (RFC accept-вектор, ключи, коды close); `ws::Connection` (все длины кадров, маскирование по роли, фрагментация, control-кадры между фрагментами, ping/pong, close handshake и эхо, UTF-8, protocol-коды `1002`/`1007`/`1009`, таймауты, обрыв потока); `WebSocketClient` и `WebSocketServer` (успешный handshake, subprotocol, все отклонения 400/405/426 и ошибки ответа 101); `sse::Parser` (BOM, CR/LF/CRLF через границы чанков, комментарии, многострочные data, id/retry, лимиты, липкие ошибки); `sse::Writer` (точный формат, инъекции, ошибки sink); `sse::Client` (chunked, Content-Length, close-delimited, trailers, таймаут простоя с продолжением, ошибки фрейминга и открытия, сброс состояния) |
 | `test_alicloud` | Кодек Alink, темы, маппинг свойств/сервисов/desired/NTP/OTA и интеграционный сценарий |
 | `test_thingsboard` | Standard/Short-топики, телеметрия, атрибуты, RPC и интеграционный сценарий |
 | `test_linux` | Linux-порт: сокеты, storage, GPIO/UART/SPI/I2C/PWM/Encoder |
-| Проверки заголовков | Каждый публичный заголовок (включая `http` и `ota`) и заголовки портов компилируются отдельно |
+| Проверки заголовков | Каждый публичный заголовок (включая `http`, `ota`, `ws` и `sse`) и заголовки портов компилируются отдельно |
 
 Типовые конфигурации сборки:
 
 | Конфигурация | Ключевые параметры |
 | --- | --- |
-| Host | `COGITOR_PORT_HOST=ON`, `COGITOR_BUILD_TESTS=ON`, опционально адаптеры, HTTP и OTA extra (`COGITOR_EXTRA_HTTP=ON`, `COGITOR_EXTRA_OTA=ON` по умолчанию); проверены комбинации OTA без HTTP (`COGITOR_EXTRA_HTTP=OFF`) и сборка без OTA (`COGITOR_EXTRA_OTA=OFF`) |
+| Host | `COGITOR_PORT_HOST=ON`, `COGITOR_BUILD_TESTS=ON`, опционально адаптеры, HTTP, WebSocket/SSE и OTA extra (`COGITOR_EXTRA_HTTP=ON`, `COGITOR_EXTRA_WS=ON`, `COGITOR_EXTRA_OTA=ON` по умолчанию); проверены комбинации OTA без HTTP (`COGITOR_EXTRA_HTTP=OFF`), сборка без OTA (`COGITOR_EXTRA_OTA=OFF`), сборка без WebSocket/SSE (`COGITOR_EXTRA_WS=OFF`), сборка без HTTP и WebSocket/SSE (`COGITOR_EXTRA_HTTP=OFF`, `COGITOR_EXTRA_WS=OFF`) и фатальная ошибка конфигурации при `COGITOR_EXTRA_HTTP=OFF`, `COGITOR_EXTRA_WS=ON` |
 | Host с файловыми системами | Дополнительно `COGITOR_FS_LITTLEFS=ON` + `COGITOR_LITTLEFS_DIR=<путь>`, `COGITOR_FS_SPIFFS=ON` + `COGITOR_SPIFFS_DIR=<путь>` |
 | Linux | `CMAKE_SYSTEM_NAME=Linux`, `COGITOR_BUILD_TESTS=ON`; при необходимости `COGITOR_ENABLE_DTLS=ON` и `COGITOR_MBEDTLS_*` |
 | STM32 bare-metal/FreeRTOS | `COGITOR_PORT_STM32=ON`, toolchain `arm-none-eabi.cmake`, выбор MCU H743/F407, опционально FreeRTOS и lwIP-сокеты |

@@ -40,6 +40,8 @@ public:
 
     bool response_started() const noexcept { return started_; }
     bool response_finished() const noexcept { return finished_; }
+    bool upgraded() const noexcept { return upgraded_; }
+    Connection& connection() noexcept { return conn_; }
     bool keep_alive() const noexcept { return keep_alive_; }
     bool close_after() const noexcept;
     /// Requests Connection: close and closes the connection after this exchange.
@@ -52,6 +54,12 @@ public:
     /// Content-Length still describes it.
     Status send(uint16_t code, std::string_view reason, const Headers& headers,
                 std::span<const uint8_t> body = {}) noexcept;
+
+    /// Sends 101 Switching Protocols for an HTTP/1.1 request with no pending
+    /// body. headers must contain Connection: upgrade and Upgrade. The handler
+    /// then owns the protocol on connection() until it returns, after which
+    /// the server closes the stream.
+    Status send_upgrade(const Headers& headers) noexcept;
 
     /// Convenience text response with the standard reason phrase.
     Status send_text(uint16_t code, std::string_view body) noexcept;
@@ -98,6 +106,7 @@ private:
     bool suppress_body_ = false;
     bool wire_chunked_ = false;
     bool keep_alive_ = true;
+    bool upgraded_ = false;
     Status error_ = Status::Ok;
 };
 
