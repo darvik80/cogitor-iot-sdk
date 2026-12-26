@@ -137,7 +137,7 @@ The tool updates only the app partition and does **not** touch the bootloader or
 
 ## Documentation
 
-- [SDK architecture](docs/architecture.md) (Russian) — layers, CMake targets, execution model, protocols, adapters, the native HTTP/1.1 extra, the OTA extra, the WebSocket/SSE extra, LED garland, SPI display and the extension service, Kconfig/CMake configuration, motors, file systems and block devices, ports, netbridge, memory budget, security and testing.
+- [SDK architecture](docs/architecture.en.md) — layers, CMake targets, execution model, protocol mappings, adapters, the native HTTP/1.1 extra, the OTA extra, the WebSocket/SSE extra, LED garland, SPI display and the extension service, Kconfig/CMake configuration, motors, file systems and block devices, ports, netbridge, memory budget, security and testing. The Russian original is [docs/architecture.md](docs/architecture.md).
 - [ESP-IDF example cogitor-iot-garland](examples/cogitor-iot-garland/README.md) (Russian) — connecting to the IoT platform, applet extensions and controlling the GPIO16/GPIO17 strips from the platform.
 
 ## Repository layout

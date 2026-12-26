@@ -140,6 +140,7 @@ python tools/cogitor_flash_secure.py \
 ## Документация
 
 - [English documentation](README.en.md) — полный перевод этого файла.
+- [Архитектура SDK на английском](docs/architecture.en.md) — полный перевод документа об архитектуре.
 - [Архитектура SDK](docs/architecture.md) — слои, CMake-цели, модель исполнения, протоколы, адаптеры, нативный HTTP/1.1 extra, OTA-extra, WebSocket/SSE extra, LED-гирлянда, SPI-дисплей и сервис расширений, Kconfig/CMake-конфигурация, моторы, файловые системы и блочные носители, порты, netbridge, бюджет памяти, безопасность и тестирование.
 - [ESP-IDF пример cogitor-iot-garland](examples/cogitor-iot-garland/README.md) — подключение к IoT-платформе, расширения applets и управление лентами GPIO16/GPIO17 из платформы.
 
