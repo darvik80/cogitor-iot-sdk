@@ -2,6 +2,8 @@
 
 Встраиваемый C++20 SDK для устройств Cogitor IoT: единый протокол Cogitor IoT v1 поверх MQTT 5 и CoAP/DTLS-PSK, транспортно-независимая сессия, сервисный слой, управление моторами, файловые системы LittleFS/SPIFFS поверх flash и SD-карт, нативный HTTP/1.1 клиент и сервер, WebSocket/SSE, OTA-обновление, LED-гирлянда, SPI-дисплей и платформенный сервис расширений как опциональные extra, порты host/Linux/STM32/ESP32, интеграция с netbridge, ESP-IDF компоненты `cogitor-*` с полноценным `idf.py menuconfig` и нативная конфигурация CMake (`ccmake`/`cmake-gui`/пресеты) для host/Linux/STM32. Совместимые адаптеры AliCloud Alink и ThingsBoard подключаются опционально и не входят в ядро SDK.
 
+Embedded C++20 SDK for Cogitor IoT devices: a single Cogitor IoT v1 protocol over MQTT 5 and CoAP/DTLS-PSK, a transport-independent session, a service layer, motor control, LittleFS/SPIFFS file systems on top of flash and SD cards, a native HTTP/1.1 client and server, WebSocket/SSE, OTA updates, LED garlands, an SPI display and a platform extension service as optional extras, host/Linux/STM32/ESP32 ports, and netbridge integration. ESP-IDF components `cogitor-*` ship with full `idf.py menuconfig`; host/Linux/STM32 are configured with native CMake (`ccmake`/`cmake-gui`/presets). Compatible AliCloud Alink and ThingsBoard adapters are optional and stay outside the SDK core.
+
 ```mermaid
 flowchart LR
     Device["Устройство<br/>STM32 · ESP32 · Linux · host"] --> SDK["Cogitor IoT SDK<br/>app → iot → proto → hal → core"]
@@ -166,3 +168,9 @@ python tools/cogitor_flash_secure.py \
 | `tests/` | Детерминированные host-тесты (включая `test_http`, `test_ota`, `test_ws`, `test_garland`, `test_extensions`, `test_display`, `test_metrics`) и Linux-тесты; `test_cogitor_flash_secure.py` проверяет secure-flash инструмент без оборудования |
 | `cmake/` | Шаблон сгенерированного заголовка бюджета памяти `config_generated.hpp` |
 | `CMakePresets.json` | Пресеты `host`, `host-garland`, `stm32-h743`, `stm32-f407` (Windows/MinGW) для нативной настройки CMake |
+
+## Лицензия / License
+
+SDK распространяется под лицензией MIT — см. [LICENSE](LICENSE).
+
+The SDK is released under the MIT license — see [LICENSE](LICENSE).
