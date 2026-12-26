@@ -69,6 +69,21 @@ if(TARGET cogitor::ws)
     list(APPEND COGITOR_EXTRA_TEST_LIBS cogitor::ws)
     list(APPEND COGITOR_EXTRA_TEST_DEFS COGITOR_TEST_WS=1)
 endif()
+if(TARGET cogitor::garland)
+    list(APPEND COGITOR_EXTRA_TEST_SOURCES test_garland.cpp)
+    list(APPEND COGITOR_EXTRA_TEST_LIBS cogitor::garland)
+    list(APPEND COGITOR_EXTRA_TEST_DEFS COGITOR_TEST_GARLAND=1)
+endif()
+if(TARGET cogitor::display)
+    list(APPEND COGITOR_EXTRA_TEST_SOURCES test_display.cpp)
+    list(APPEND COGITOR_EXTRA_TEST_LIBS cogitor::display)
+    list(APPEND COGITOR_EXTRA_TEST_DEFS COGITOR_TEST_DISPLAY=1)
+endif()
+if(TARGET cogitor::extensions)
+    list(APPEND COGITOR_EXTRA_TEST_SOURCES test_extensions.cpp)
+    list(APPEND COGITOR_EXTRA_TEST_LIBS cogitor::extensions)
+    list(APPEND COGITOR_EXTRA_TEST_DEFS COGITOR_TEST_EXTENSIONS=1)
+endif()
 
 # ---- Host (desktop) port tests --------------------------------------------
 add_executable(cogitor_tests
@@ -78,11 +93,13 @@ add_executable(cogitor_tests
     test_json.cpp
     test_host.cpp
     test_bus.cpp
+    test_netlink.cpp
     test_coap.cpp
     test_state_machine.cpp
     test_mqtt.cpp
     test_session.cpp
     test_iot_service.cpp
+    test_metrics.cpp
     test_motor.cpp
     test_fs.cpp
     ${COGITOR_ADAPTER_TEST_SOURCES}
@@ -105,6 +122,13 @@ target_compile_definitions(cogitor_tests PRIVATE
 cogitor_configure_target(cogitor_tests)
 add_test(NAME cogitor_tests COMMAND cogitor_tests)
 
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME cogitor_flash_secure_tool
+        COMMAND Python3::Interpreter
+            "${CMAKE_SOURCE_DIR}/tests/test_cogitor_flash_secure.py")
+endif()
+
 # ---- Linux (Debian/Ubuntu/Raspberry Pi OS) port tests ----------------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     file(GLOB_RECURSE COGITOR_LINUX_HEADERS
@@ -118,15 +142,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         test_loop.cpp
         test_json.cpp
         test_linux.cpp
+        test_netlink.cpp
         test_coap.cpp
         test_state_machine.cpp
         test_mqtt.cpp
         test_session.cpp
         test_iot_service.cpp
+        test_metrics.cpp
         test_motor.cpp
         test_fs.cpp
         "${CMAKE_SOURCE_DIR}/ports/host/src/bus.cpp"
         "${CMAKE_SOURCE_DIR}/ports/host/src/block_device.cpp"
+        "${CMAKE_SOURCE_DIR}/ports/host/src/led_strip.cpp"
+        "${CMAKE_SOURCE_DIR}/ports/host/src/netlink.cpp"
         ${COGITOR_ADAPTER_TEST_SOURCES}
         ${COGITOR_EXTRA_TEST_SOURCES}
         ${COGITOR_HDR_CHECK_SOURCES}

@@ -1,0 +1,266 @@
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <string_view>
+
+#include "cogitor/app/iot_service.hpp"
+#include "cogitor/app/metrics_service.hpp"
+#include "cogitor/app/service_manager.hpp"
+#include "cogitor/core/function_ref.hpp"
+#include "cogitor/core/json.hpp"
+#include "cogitor/core/loop.hpp"
+#include "cogitor/core/result.hpp"
+#include "cogitor/extensions/extension_service.hpp"
+#include "cogitor/garland/garland_service.hpp"
+#include "cogitor/garland/led_strip_service.hpp"
+#include "cogitor/hal/esp32.hpp"
+#include "cogitor/hal/port.hpp"
+#include "cogitor/hal/tls.hpp"
+#include "cogitor/iot/config.hpp"
+#include "cogitor/iot/mqtt_transport.hpp"
+#include "cogitor/iot/session.hpp"
+#include "cogitor/proto/mqtt/client.hpp"
+#include "esp_log.h"
+#include "nvs_flash.h"
+
+extern "C" {
+// EMBED_TXTFILES "certs/cogitor_ca.pem" -> PEM in flash with trailing NUL.
+extern const uint8_t cogitor_ca_pem_start[] asm("_binary_cogitor_ca_pem_start");
+extern const uint8_t cogitor_ca_pem_end[] asm("_binary_cogitor_ca_pem_end");
+}
+
+namespace {
+
+constexpr const char* kTag = "garland";
+
+constexpr cogitor::iot::DeviceConfig kDeviceConfig{
+    CONFIG_COGITOR_GARLAND_MQTT_HOST,
+    static_cast<uint16_t>(CONFIG_COGITOR_GARLAND_MQTT_PORT),
+    CONFIG_COGITOR_GARLAND_PRODUCT_ID,
+    CONFIG_COGITOR_GARLAND_DEVICE_ID,
+    CONFIG_COGITOR_GARLAND_ACCESS_TOKEN,
+};
+
+constexpr const char* kDefaultGarlandConfig =
+    R"json({"strips":[{"gpio":16,"length":8},{"gpio":17,"length":8}],"mode":"effect","effect":"blink","interval_ms":200,"brightness":32})json";
+
+cogitor::hal::esp32::WifiSta* g_wifi = nullptr;
+
+bool net_up() noexcept
+{
+    return g_wifi != nullptr && g_wifi->link_up();
+}
+
+constexpr const char* kIotManifest =
+    R"json({"kind":"builtin","title":"Cogitor IoT Client","abi":2,"description":"MQTT/TLS connection to Cogitor IoT platform; uses active transport","softDepends":["mqtt","coap"],"properties":[]})json";
+constexpr const char* const kIotSoftDeps[] = {"mqtt", "coap", nullptr};
+
+cogitor::garland::LedStripService* g_led = nullptr;
+cogitor::garland::GarlandService* g_garland = nullptr;
+cogitor::app::IotService* g_iot = nullptr;
+
+char g_garland_cfg_buf[cogitor::garland::GarlandService::kConfigMax]{};
+
+const char* iot_manifest(void*) noexcept { return kIotManifest; }
+bool iot_start(void*) noexcept { return g_iot != nullptr && g_iot->healthy(); }
+bool iot_running(void*) noexcept { return g_iot != nullptr && g_iot->healthy(); }
+
+const char* led_manifest(void*) noexcept
+{
+    return cogitor::garland::LedStripService::manifest_json();
+}
+bool led_start(void*) noexcept { return g_led != nullptr && g_led->start(); }
+bool led_stop(void*) noexcept
+{
+    if (g_led == nullptr) {
+        return false;
+    }
+    g_led->stop();
+    return true;
+}
+bool led_running(void*) noexcept { return g_led != nullptr && g_led->started(); }
+
+const char* garland_manifest(void*) noexcept
+{
+    return cogitor::garland::GarlandService::manifest_json();
+}
+bool garland_write_config(void*, cogitor::JsonWriter& out) noexcept
+{
+    if (g_garland == nullptr) {
+        return false;
+    }
+    const cogitor::Result<size_t> written = g_garland->config_json(
+        std::span<char>(g_garland_cfg_buf, sizeof(g_garland_cfg_buf)));
+    if (!written) {
+        return false;
+    }
+    return out.raw(std::string_view(g_garland_cfg_buf, written.value()));
+}
+cogitor::Status garland_set_config(void*, std::string_view json) noexcept
+{
+    if (g_garland == nullptr) {
+        return cogitor::Status::InvalidArg;
+    }
+    return g_garland->set_config(json);
+}
+bool garland_start(void*) noexcept { return g_garland != nullptr && g_garland->start(); }
+bool garland_stop(void*) noexcept
+{
+    if (g_garland == nullptr) {
+        return false;
+    }
+    g_garland->stop();
+    return true;
+}
+bool garland_running(void*) noexcept { return g_garland != nullptr && g_garland->started(); }
+
+} // namespace
+
+extern "C" void app_main(void)
+{
+    using namespace cogitor;
+
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        (void)nvs_flash_erase();
+        err = nvs_flash_init();
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "nvs init failed: %d", static_cast<int>(err));
+        return;
+    }
+
+    static hal::esp32::WifiSta wifi(CONFIG_COGITOR_GARLAND_WIFI_SSID,
+                                   CONFIG_COGITOR_GARLAND_WIFI_PASSWORD);
+    g_wifi = &wifi;
+    if (wifi.start() != Status::Ok) {
+        ESP_LOGE(kTag, "wifi start failed");
+        return;
+    }
+    if (hal::wait_link(wifi, 30000) != Status::Ok) {
+        ESP_LOGW(kTag, "wifi link is not up yet, session will retry");
+    }
+
+    static hal::esp32::TlsStream tls;
+    size_t ca_len = static_cast<size_t>(cogitor_ca_pem_end - cogitor_ca_pem_start);
+    if (ca_len > 0 && cogitor_ca_pem_start[ca_len - 1] == '\0') {
+        --ca_len;
+    }
+    hal::TlsConfig tls_cfg{};
+    tls_cfg.auth = hal::TlsConfig::Auth::Ca;
+    tls_cfg.ca_pem = std::string_view(reinterpret_cast<const char*>(cogitor_ca_pem_start),
+                                      ca_len);
+    tls_cfg.sni = CONFIG_COGITOR_GARLAND_MQTT_HOST;
+    if (tls.configure(tls_cfg) != Status::Ok) {
+        ESP_LOGE(kTag, "tls configure failed");
+        return;
+    }
+
+    static hal::esp32::NvsStorage storage;
+    if (storage.init() != Status::Ok) {
+        ESP_LOGE(kTag, "nvs storage init failed");
+        return;
+    }
+
+    static Loop loop(hal::loop_hooks());
+    static mqtt::Client mqtt_client(tls);
+    static iot::MqttTransport transport(mqtt_client, kDeviceConfig);
+    static iot::Session session(transport, kDeviceConfig, storage);
+    app::IotServiceOptions iot_opts{};
+    iot_opts.net_up = &net_up;
+    iot_opts.epoch_clock = nullptr;
+    iot_opts.ntp_enabled = false;
+    static app::IotService iot_svc(session, loop, iot_opts);
+
+    static hal::esp32::LedStrip led_hw;
+    static garland::LedStripService led_svc(led_hw, session);
+    static garland::GarlandService garland_svc(led_svc, session, storage, loop);
+
+    static hal::esp32::HeapMetrics heap_metrics;
+    static app::MetricsService metrics_svc(session, loop);
+    if (metrics_svc.add_source(heap_metrics) != Status::Ok ||
+        metrics_svc.add_source(wifi) != Status::Ok) {
+        ESP_LOGE(kTag, "metrics source registration failed");
+        return;
+    }
+
+    if (garland_svc.init()) {
+        const Result<size_t> stored =
+            storage.get(garland::GarlandServiceOptions{}.storage_key,
+                        std::span<uint8_t>(reinterpret_cast<uint8_t*>(g_garland_cfg_buf),
+                                           sizeof(g_garland_cfg_buf)));
+        if (stored.status() == Status::NotFound) {
+            const Status seeded = garland_svc.set_config(kDefaultGarlandConfig);
+            if (seeded != Status::Ok) {
+                ESP_LOGW(kTag, "default garland config not saved: %d",
+                         static_cast<int>(seeded));
+            }
+        }
+    }
+
+    static const char* const kAvailableTransports[] = {"mqtt", nullptr};
+    extensions::ExtensionServiceOptions ext_opts{};
+    ext_opts.active_transport = "mqtt";
+    ext_opts.available_transports = kAvailableTransports;
+    static extensions::ExtensionService ext(session, ext_opts);
+
+    extensions::ExtensionDef iot_def{};
+    iot_def.name = "iot";
+    iot_def.kind = "builtin";
+    iot_def.role = "core";
+    iot_def.version = "1.0.0";
+    iot_def.soft_depends = kIotSoftDeps;
+    iot_def.ops.manifest_json = &iot_manifest;
+    iot_def.ops.start = &iot_start;
+    iot_def.ops.running = &iot_running;
+
+    extensions::ExtensionDef led_def{};
+    led_def.name = "led";
+    led_def.kind = "builtin";
+    led_def.role = "normal";
+    led_def.version = "1.0.0";
+    led_def.ops.manifest_json = &led_manifest;
+    led_def.ops.start = &led_start;
+    led_def.ops.stop = &led_stop;
+    led_def.ops.running = &led_running;
+
+    extensions::ExtensionDef garland_def{};
+    garland_def.name = "garland";
+    garland_def.kind = "builtin";
+    garland_def.role = "normal";
+    garland_def.version = "1.0.0";
+    garland_def.depends_on = "led";
+    garland_def.ops.manifest_json = &garland_manifest;
+    garland_def.ops.write_config = &garland_write_config;
+    garland_def.ops.set_config = &garland_set_config;
+    garland_def.ops.start = &garland_start;
+    garland_def.ops.stop = &garland_stop;
+    garland_def.ops.running = &garland_running;
+
+    if (ext.add(iot_def) != Status::Ok || ext.add(led_def) != Status::Ok ||
+        ext.add(garland_def) != Status::Ok || !ext.start()) {
+        ESP_LOGE(kTag, "extension service setup failed");
+        return;
+    }
+
+    g_led = &led_svc;
+    g_garland = &garland_svc;
+    g_iot = &iot_svc;
+    session.on_online = bind<&extensions::ExtensionService::on_online>(&ext);
+
+    app::ServiceManager services;
+    if (!services.add(led_svc, 0u) || !services.add(garland_svc, 1u << 0) ||
+        !services.add(iot_svc, 0u) || !services.add(metrics_svc, 1u << 2)) {
+        ESP_LOGE(kTag, "service registration failed");
+        return;
+    }
+    if (!services.bring_up()) {
+        ESP_LOGE(kTag, "service bring-up failed");
+        return;
+    }
+
+    ESP_LOGI(kTag, "cogitor garland ready: broker=%s:%d product=%s device=%s",
+             CONFIG_COGITOR_GARLAND_MQTT_HOST, CONFIG_COGITOR_GARLAND_MQTT_PORT,
+             CONFIG_COGITOR_GARLAND_PRODUCT_ID, CONFIG_COGITOR_GARLAND_DEVICE_ID);
+    loop.run();
+}

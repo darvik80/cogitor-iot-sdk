@@ -49,6 +49,17 @@ uint64_t uptime_s() noexcept
     return now_ms() / 1000u;
 }
 
+void delay_ms(uint32_t ms) noexcept
+{
+    if (ms == 0) {
+        return;
+    }
+    timespec ts{static_cast<time_t>(ms / 1000u),
+                static_cast<long>((ms % 1000u) * 1000000L)};
+    while (::nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+    }
+}
+
 void reboot(uint32_t delay_ms) noexcept
 {
     if (delay_ms > 0) {

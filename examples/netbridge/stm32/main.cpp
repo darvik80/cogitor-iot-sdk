@@ -81,7 +81,8 @@ extern "C" void cogitor_netbridge_example_start(void)
 
     static app::NetbridgeStm32 netbridge;
     app::ServiceManager services;
-    if (!services.add(netbridge) || !services.add(app.iot(), 1u)) {
+    if (!services.add(netbridge) || !services.add(app.iot(), 1u) ||
+        !services.add(app.metrics(), 1u << 1)) {
         return;
     }
     if (!services.bring_up()) {

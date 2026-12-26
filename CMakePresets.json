@@ -1,0 +1,88 @@
+{
+  "version": 2,
+  "configurePresets": [
+    {
+      "name": "host",
+      "displayName": "Host tests (MinGW Makefiles)",
+      "generator": "MinGW Makefiles",
+      "binaryDir": "${sourceDir}/build/host",
+      "cacheVariables": {
+        "COGITOR_BUILD_TESTS": "ON",
+        "COGITOR_PORT_HOST": "ON",
+        "CMAKE_MAKE_PROGRAM": "make"
+      }
+    },
+    {
+      "name": "host-garland",
+      "displayName": "Host tests + garland + display extras",
+      "inherits": "host",
+      "binaryDir": "${sourceDir}/build/host-garland",
+      "cacheVariables": {
+        "COGITOR_EXTRA_GARLAND": "ON",
+        "COGITOR_EXTRA_DISPLAY": "ON",
+        "CMAKE_MAKE_PROGRAM": "make"
+      },
+      "generator": "MinGW Makefiles"
+    },
+    {
+      "name": "stm32-h743",
+      "displayName": "STM32H743 SDK (arm-none-eabi)",
+      "generator": "MinGW Makefiles",
+      "binaryDir": "${sourceDir}/build/stm32-h743",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/ports/stm32/cmake/arm-none-eabi.cmake",
+        "COGITOR_BUILD_TESTS": "OFF",
+        "COGITOR_PORT_HOST": "OFF",
+        "COGITOR_PORT_STM32": "ON",
+        "COGITOR_STM32_MCU": "H743",
+        "COGITOR_STM32_CMSIS_INCLUDE_DIRS": "$env{COGITOR_STM32_CMSIS_INCLUDE_DIRS}",
+        "CMAKE_MAKE_PROGRAM": "make"
+      }
+    },
+    {
+      "name": "stm32-f407",
+      "displayName": "STM32F407 SDK (arm-none-eabi)",
+      "inherits": "stm32-h743",
+      "binaryDir": "${sourceDir}/build/stm32-f407",
+      "cacheVariables": {
+        "COGITOR_STM32_MCU": "F407",
+        "CMAKE_MAKE_PROGRAM": "make"
+      },
+      "generator": "MinGW Makefiles"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "host",
+      "configurePreset": "host"
+    },
+    {
+      "name": "host-garland",
+      "configurePreset": "host-garland"
+    },
+    {
+      "name": "stm32-h743",
+      "configurePreset": "stm32-h743"
+    },
+    {
+      "name": "stm32-f407",
+      "configurePreset": "stm32-f407"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "host",
+      "configurePreset": "host",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "host-garland",
+      "configurePreset": "host-garland",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

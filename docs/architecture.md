@@ -1,6 +1,6 @@
 # Архитектура Cogitor IoT SDK
 
-Документ описывает структуру SDK, модель исполнения, протокольные отображения, опциональные адаптеры, нативный HTTP/1.1 extra, OTA-extra, WebSocket/SSE extra, подсистему моторов, файловые системы и блочные носители, платформенные порты и интеграцию netbridge. Все диаграммы выполнены в Mermaid.
+Документ описывает структуру SDK, модель исполнения, протокольные отображения, опциональные адаптеры, нативный HTTP/1.1 extra, OTA-extra, WebSocket/SSE extra, LED-гирлянду, SPI-дисплей и сервис расширений (applets), конфигурацию Kconfig/CMake, подсистему моторов, файловые системы и блочные носители, платформенные порты и интеграцию netbridge. Все диаграммы выполнены в Mermaid.
 
 ## Содержание
 
@@ -13,13 +13,14 @@
 7. [Нативный HTTP/1.1 extra](#7-нативный-http11-extra)
 8. [OTA-обновление (опциональный extra)](#8-ota-обновление-опциональный-extra)
 9. [WebSocket и SSE (опциональный extra)](#9-websocket-и-sse-опциональный-extra)
-10. [Подсистема моторов](#10-подсистема-моторов)
-11. [Файловые системы и блочные носители](#11-файловые-системы-и-блочные-носители)
-12. [Платформенные порты](#12-платформенные-порты)
-13. [Интеграция netbridge](#13-интеграция-netbridge)
-14. [Бюджет памяти](#14-бюджет-памяти)
-15. [Безопасность](#15-безопасность)
-16. [Тестирование и матрица сборок](#16-тестирование-и-матрица-сборок)
+10. [LED-гирлянда и SPI-дисплей (опциональные extra)](#10-led-гирлянда-и-spi-дисплей-опциональные-extra)
+11. [Подсистема моторов](#11-подсистема-моторов)
+12. [Файловые системы и блочные носители](#12-файловые-системы-и-блочные-носители)
+13. [Платформенные порты](#13-платформенные-порты)
+14. [Интеграция netbridge](#14-интеграция-netbridge)
+15. [Бюджет памяти](#15-бюджет-памяти)
+16. [Безопасность](#16-безопасность)
+17. [Тестирование и матрица сборок](#17-тестирование-и-матрица-сборок)
 
 ## 1. Назначение и инженерные инварианты
 
@@ -48,6 +49,8 @@ flowchart TB
         HTTP["http<br/>Client · Server · BodyReader<br/>опциональный extra"]
         OTA["ota<br/>Manifest · Updater · BlockDeviceTarget<br/>опциональный extra"]
         WS["ws · sse<br/>WebSocket RFC 6455 · text/event-stream<br/>опциональный extra"]
+        GL["garland<br/>LedStripService · GarlandService · effects<br/>опциональный extra"]
+        LCD["display<br/>Lcd · font8x8 · RGB565/Bayer<br/>опциональный extra"]
     end
 
     subgraph Service["Сервисный уровень"]
@@ -86,6 +89,9 @@ flowchart TB
     WS -.->|COGITOR_EXTRA_WS=ON| HTTP
     OTA -.->|COGITOR_EXTRA_OTA=ON| HAL
     OTA -.->|COGITOR_EXTRA_HTTP=ON| HTTP
+    GL -.->|COGITOR_EXTRA_GARLAND=ON| IoT
+    GL -.->|COGITOR_EXTRA_GARLAND=ON| HAL
+    LCD -.->|COGITOR_EXTRA_DISPLAY=ON| HAL
     IoT --> Proto
     IoT --> HAL
     Motor --> HAL
@@ -105,12 +111,16 @@ flowchart TB
 | `http` | Опциональный нативный HTTP/1.1: заголовки, разбор сообщений, потоковые тела, keep-alive клиент и сервер | `include/cogitor/http/`, `src/http/` |
 | `ota` | Опциональное OTA-обновление: манифест и URL, потоковый загрузчик, блочный target и синхронный updater с SHA-256 и прогрессом | `include/cogitor/ota/`, `src/ota/` |
 | `ws`, `sse` | Опциональные WebSocket RFC 6455 (handshake, framing, клиент/сервер поверх HTTP upgrade) и SSE (`text/event-stream`: парсер, писатель, блокирующий клиент) | `include/cogitor/ws/`, `include/cogitor/sse/`, `src/ws/`, `src/sse/` |
+| `extensions` | Опциональный extra: реестр расширений (applets), манифесты, persisted-конфигурация и RPC `extension` | `include/cogitor/extensions/`, `src/extensions/` |
+| `garland` | Опциональная LED-гирлянда: эффекты, JSON-конфигурация, сервис лент с RPC и планировщик с окнами/авторежимом | `include/cogitor/garland/`, `src/garland/` |
+| `display` | Опциональный SPI-дисплей: драйвер `Lcd` для GC9A01/ST7789, шрифт 8×8, RGB565/дизеринг, обёртка платы ESP32 | `include/cogitor/display/`, `src/display/`, `ports/esp32/include/cogitor/display/` |
 | `motor` | Абстракция `Motor`, PID, ограничитель скорости, драйверы DC/шагового/сервопривода | `include/cogitor/motor/`, `src/motor/` |
 | `fs` | Единый API файловой системы, тома LittleFS и SPIFFS, SD-драйвер поверх `hal::Sdio` | `include/cogitor/fs/`, `src/fs/` |
 | `app` | Жизненный цикл сервисов, переподключение и служебные отчёты, RPC и телеметрия моторов | `include/cogitor/app/`, `src/app/` |
 | `adapters` | Опциональное преобразование каналов сессии в топики AliCloud Alink и ThingsBoard | `include/cogitor/adapters/`, `src/adapters/` |
 | `ports` | Реализации HAL для host-тестов, Linux, STM32 и ESP32 | `ports/` |
 | `integrations` | Сетевая интеграция netbridge для STM32 и ESP32 | `integrations/netbridge/` |
+| `tools` | `cogitor_flash_secure.py` — подпись и шифрованная прошивка app для платы ESP32 с Secure Boot | `tools/` |
 
 ## 3. CMake-цели и параметры сборки
 
@@ -129,6 +139,8 @@ flowchart LR
     Ota["cogitor_ota"] -.->|COGITOR_EXTRA_OTA=ON| Hal
     Ota -.->|COGITOR_EXTRA_OTA=ON, COGITOR_EXTRA_HTTP=ON| Http
     Ws["cogitor_ws"] -.->|COGITOR_EXTRA_WS=ON| Http
+    Garland["cogitor_garland"] -.->|COGITOR_EXTRA_GARLAND=ON| Iot
+    Display["cogitor_display"] -.->|COGITOR_EXTRA_DISPLAY=ON| Hal
     Lfs["cogitor_littlefs<br/>LFS_NO_MALLOC"] -.->|COGITOR_FS_LITTLEFS=ON| Fs
     Spiffs["cogitor_spiffs"] -.->|COGITOR_FS_SPIFFS=ON| Fs
     App["cogitor_app"] --> Iot
@@ -153,6 +165,18 @@ flowchart LR
 | `COGITOR_EXTRA_HTTP` | `ON` | Сборка опционального нативного HTTP/1.1 клиента и сервера (`cogitor_http`) |
 | `COGITOR_EXTRA_OTA` | `ON` | Сборка опционального OTA-extra (`cogitor_ota`); при `COGITOR_EXTRA_HTTP=ON` в неё также входит `HttpDownloader` |
 | `COGITOR_EXTRA_WS` | `ON` | Сборка опционального WebSocket/SSE extra (`cogitor_ws`); требует `COGITOR_EXTRA_HTTP=ON`, иначе конфигурация завершается ошибкой |
+| `COGITOR_EXTRA_GARLAND` | `OFF` | Сборка LED-гирлянды (`cogitor_garland`): сервис лент, эффекты, JSON-конфигурация и планировщик |
+| `COGITOR_EXTRA_EXTENSIONS` | `ON` | Сборка сервиса расширений (`cogitor_extensions`): RPC `extension`, манифесты и конфигурация applets |
+| `COGITOR_EXTRA_DISPLAY` | `OFF` | Сборка SPI-дисплея (`cogitor_display`): `Lcd`, шрифт и типы RGB565 |
+| `COGITOR_DISPLAY_CONTROLLER_GC9A01` | `ON` | Выбор контроллера GC9A01 (ровно один из двух контроллеров при `COGITOR_EXTRA_DISPLAY=ON`) |
+| `COGITOR_DISPLAY_CONTROLLER_ST7789` | `OFF` | Выбор контроллера ST7789; при одновременном включении с GC9A01 конфигурация завершается ошибкой |
+| `COGITOR_DISPLAY_PIN_SCK` / `MOSI` / `DC` / `CS` / `RST` / `BLK` | пусто | Пины дисплея (пусто = значение по умолчанию контроллера: GC9A01 12/11/8/10/9/-1, ST7789 14/15/10/13/16/21) |
+| `COGITOR_DISPLAY_WIDTH` / `HEIGHT` | `240` / `240` | Размер панели в пикселях |
+| `COGITOR_DISPLAY_X_OFFSET` / `Y_OFFSET` | `0` / `0` | Адресные смещения окна панели |
+| `COGITOR_DISPLAY_SPI_HOST` | `2` | Идентификатор SPI-хоста ESP-IDF (`0=SPI1`, `1=SPI2`, `2=SPI3`) |
+| `COGITOR_DISPLAY_SPI_MHZ` / `SPI_MODE` | пусто | Частота и режим SPI (пусто = 20 МГц/режим 0 для GC9A01, 40 МГц/режим 3 для ST7789) |
+| `COGITOR_DISPLAY_INVERT` / `BGR` | пусто | Инверсия цветов и порядок BGR (пусто = включено; BGR по умолчанию для GC9A01) |
+| `COGITOR_DISPLAY_CHUNK_PIXELS` | `64` | Размер буфера пакетной передачи пикселей (2 байта на пиксель в статическом буфере `Lcd`) |
 | `COGITOR_WS_MAX_MESSAGE` | `1024` | Максимальный размер собираемого WebSocket-сообщения, байт |
 | `COGITOR_WS_CLOSE_REASON_MAX` | `123` | Максимальная длина reason в close-кадре (не более 123), байт |
 | `COGITOR_SSE_LINE_MAX` | `768` | Максимальная длина входной строки SSE, байт |
@@ -182,9 +206,13 @@ flowchart LR
 
 Цель `cogitor_ws` (алиас `cogitor::ws`) собирается при `COGITOR_EXTRA_WS=ON`, линкуется с `cogitor::http` и не входит в ядро приложения. Она объединяет реализации `ws` (RFC 6455 handshake, framing, клиент и сервер поверх HTTP upgrade) и `sse` (`text/event-stream`: парсер, писатель, блокирующий клиент). При `COGITOR_EXTRA_WS=ON` и `COGITOR_EXTRA_HTTP=OFF` конфигурация CMake завершается фатальной ошибкой, поскольку upgrade-клиент и сервер используют `http::Client`/`http::Server`.
 
+Цель `cogitor_garland` (алиас `cogitor::garland`) собирается при `COGITOR_EXTRA_GARLAND=ON`, линкуется с `cogitor::iot` (через него с `cogitor::hal` и `cogitor::app::Service`) и не входит в ядро приложения. В неё входят эффекты, JSON-конфигурация, `LedStripService` и `GarlandService`; платформенная реализация `hal::LedStrip` остаётся в порту. Цель `cogitor_display` (алиас `cogitor::display`) собирается при `COGITOR_EXTRA_DISPLAY=ON`, линкуется только с `cogitor::hal` и содержит драйвер `Lcd`, шрифт 8×8 и константные хелперы RGB565/дизеринга; обёртка `display::esp32::Esp32Lcd` живёт в ESP32-порту.
+
+Для выбора компонентов и параметров не нужен внешний генератор конфигурации. В ESP-IDF используется штатный Kconfig из `ports/esp32/components/cogitor-core/Kconfig.projbuild` (меню `Cogitor IoT SDK`) и `idf.py menuconfig`; на host/Linux/STM32 — обычные CMake-опции `COGITOR_*`, которые редактируются интерактивно через `ccmake`/`cmake-gui` и поставляются в виде пресетов `CMakePresets.json` (`host`, `host-garland`, `stm32-h743`, `stm32-f407`). Внешние пути (`COGITOR_SPIFFS_DIR`, `COGITOR_LITTLEFS_DIR`, `COGITOR_STM32_CMSIS_INCLUDE_DIRS`, `COGITOR_MBEDTLS_*`) остаются CMake-переменными и не входят в Kconfig.
+
 Цель `cogitor_fs` собирается всегда (в неё входит платформенно-независимый `SdCardBlockDevice`) и зависит от `cogitor_hal`. Бэкенды `LittleFsVolume` и `SpiffsVolume` подключаются опциями `COGITOR_FS_LITTLEFS` и `COGITOR_FS_SPIFFS`: в этом случае к сборке добавляется язык C для исходников файловых систем, а макросы `COGITOR_FS_HAVE_LITTLEFS`/`COGITOR_FS_HAVE_SPIFFS` публикуются для потребителей. Внешние исходники не копируются в репозиторий, а пути к ним передаются через CMake-кэш.
 
-ESP32 собирается не корневым CMake, а как компонент ESP-IDF `ports/esp32/cogitor`: его `CMakeLists.txt` перечисляет исходники ядра, протоколов, IoT, моторов, приложений и платформенные реализации, а `MBEDTLS_PSK_MAX_LEN=64` задаётся для mbedTLS. Исходники HTTP подключаются в компонент опцией `COGITOR_EXTRA_HTTP` (по умолчанию `ON`), OTA — опцией `COGITOR_EXTRA_OTA` (по умолчанию `ON`), а WebSocket/SSE — опцией `COGITOR_EXTRA_WS` (по умолчанию `ON`, требует `COGITOR_EXTRA_HTTP=ON`); `http_downloader.cpp` и `COGITOR_OTA_HAVE_HTTP=1` появляются только при включённых обоих extra.
+Для ESP32 SDK оформлен как набор ESP-IDF-компонентов `ports/esp32/components/cogitor-*` (`cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`). Новый ESP-IDF-проект подключает каталог `ports/esp32/components` через `EXTRA_COMPONENT_DIRS` и перечисляет нужные `cogitor-*` в `REQUIRES` своего `main/CMakeLists.txt`; компонентный менеджер сам разрешает транзитивные зависимости. Порт `cogitor-esp32` задаёт `MBEDTLS_PSK_MAX_LEN=64` на реальных целях mbedTLS, а `ports/common/mbedtls_dtls.cpp` компилируется только при `CONFIG_MBEDTLS_PSK_MODES` и `CONFIG_MBEDTLS_SSL_PROTO_DTLS`. Параметры приходят из `CONFIG_COGITOR_*` (редактируются в `idf.py menuconfig`): `CONFIG_COGITOR_EXTRA_EXTENSIONS` (`ON`), `CONFIG_COGITOR_EXTRA_HTTP` (`ON`), `CONFIG_COGITOR_EXTRA_OTA` (`ON`), `CONFIG_COGITOR_EXTRA_WS` (`ON`, требует HTTP), `CONFIG_COGITOR_EXTRA_GARLAND` (`OFF`, добавляет RMT-реализацию `led_strip.cpp`), `CONFIG_COGITOR_EXTRA_DISPLAY` (`OFF`, добавляет `esp32_lcd.cpp`), `CONFIG_COGITOR_FS_SPIFFS` (`ON`, путь `$ENV{IDF_PATH}/components/spiffs/spiffs/src` по умолчанию) и `CONFIG_COGITOR_FS_LITTLEFS` (`OFF`). `http_downloader.cpp` и `COGITOR_OTA_HAVE_HTTP=1` появляются только при включённых HTTP и OTA. Готовый проект-пример — `examples/cogitor-iot-garland` (MQTT/TLS к платформе, расширения `iot`/`led`/`garland`, ленты GPIO16/GPIO17, конфигурация из платформы).
 
 ## 4. Модель исполнения
 
@@ -277,6 +305,36 @@ stateDiagram-v2
     Online --> [*]: stop
     ReconnectWait --> [*]: stop
 ```
+
+### 4.3 Метрики устройства
+
+`app::IotService` публикует метрики сессии (счётчики подключений, NTP, `uptimeMs`). Метрики самого устройства собирает отдельный сервис `app::MetricsService`: раз в период (по умолчанию 30 с) он формирует один телеметрийный кадр — `uptimeSeconds` плюс поля всех зарегистрированных источников `hal::MetricsSource`.
+
+```cpp
+class MetricsSource {
+public:
+    virtual ~MetricsSource() = default;
+    /// Дописывает пары `"key":value` в уже открытый JSON-объект.
+    /// false — в этом цикле источник ничего не добавил.
+    virtual bool write(JsonWriter& out) noexcept = 0;
+};
+```
+
+- Источники не владеются сервисом и должны переживать его; `add_source()` принимает не более `kMaxSources` (8), дальше возвращает `Status::Full`.
+- Кадр собирается в статическом буфере `MetricsService::kJsonBytes` (640 байт) без аллокаций. Переполнение отменяет кадр целиком (`Status::NoMem`, `frames_dropped`) — частичный JSON в сеть не уходит.
+- `interval_ms == 0` отключает таймер: кадры публикуются только через `report()`. Публикация идёт с QoS `AtMostOnce`.
+- `MetricsServiceOptions::uptime` подменяет `hal::uptime_s()` (детерминированные тесты).
+- Офлайн-сессия даёт `Status::Closed` и не увеличивает счётчики; ошибка отправки увеличивает `frames_dropped`.
+
+Источники:
+
+| Источник | Ключи |
+| --- | --- |
+| `hal::esp32::HeapMetrics` | `freeHeap`, `minFreeHeap`, `largestFreeBlock`, `freePsram` |
+| `hal::esp32::WifiSta` | `wifiConnected`; при ассоциации — `wifiRssi`, `wifiChannel`, `wifiSsid`; `wifiIp` при наличии адреса |
+| `app::NetbridgeMetrics` | `linkReady`, `linkBaud`; при ассоциации моста — `wifiRssiDbm`, `wifiChannel`, `wifiSsid`; из ответа `Stats` — `bridgeHeapFree`, `bridgeHeapMin`, `linkCrcErrors`, `linkOversize`, `linkRxFrames` |
+
+`NetbridgeMetrics` не публикует `linkTxFrames`: хост-интерфейс netlink не отдаёт счётчик отправленных кадров.
 
 ## 5. Транспортно-независимый IoT-слой
 
@@ -568,7 +626,7 @@ sequenceDiagram
 
 - Разбор строгий: одна стартовая строка с одиночными пробелами, только CRLF, без obs-fold, допустимые токены методов и target, ограниченные размеры строк и заголовков. Дублирующиеся или конфликтующие `Content-Length`/`Transfer-Encoding` считаются ошибкой разбора, неизвестный transfer coding — `Unsupported`; размеры chunk и переполнения проверяются до чтения данных.
 - Протокольные ошибки до маршрутизации отправляются с `Connection: close`; автоматические `404`/`405`/`501` сохраняют согласованный keep-alive, если запрос был корректен.
-- HTTP-код использует только фиксированные буферы и массивы: без `std::string`, динамических контейнеров, исключений, RTTI и изменяемых статиков. Ёмкости задаются макросами `COGITOR_HTTP_*` (см. [Бюджет памяти](#14-бюджет-памяти)); цель `cogitor_http` собирается с теми же встроенными флагами, что и ядро.
+- HTTP-код использует только фиксированные буферы и массивы: без `std::string`, динамических контейнеров, исключений, RTTI и изменяемых статиков. Ёмкости задаются макросами `COGITOR_HTTP_*` (см. [Бюджет памяти](#15-бюджет-памяти)); цель `cogitor_http` собирается с теми же встроенными флагами, что и ядро.
 
 ## 8. OTA-обновление (опциональный extra)
 
@@ -760,7 +818,115 @@ sequenceDiagram
 
 `sse::Client::open()` отправляет `GET` с `Host`, `Accept: text/event-stream`, `Cache-Control: no-cache` и необязательным `Last-Event-ID`, проверяет `200 OK` и медиатип `text/event-stream` (параметры после `;` допускаются). Тело декодируется инкрементально для `Content-Length`, `chunked` (с расширениями и trailers) и close-delimited ответов. `receive()` возвращает по одному событию; `EventView` копируется во внутренние `FixedString` клиента и остаётся валидным до следующего вызова. Таймаут простоя не закрывает соединение и сохраняет состояние фрейминга и парсера; после завершения потока или close-delimited конца `receive()` возвращает `Closed`. Парсерные `last_event_id()`/`retry_ms()` остаются доступны для переподключения с `Last-Event-ID`. Дублирование или некорректные `Transfer-Encoding`/`Content-Length`, ошибки chunk-фрейминга и trailers переводят клиент в липкую ошибку.
 
-## 10. Подсистема моторов
+## 10. LED-гирлянда и SPI-дисплей (опциональные extra)
+
+Оба extra находятся вне ядра и собираются с теми же встроенными флагами (`-fno-exceptions`, `-fno-rtti`, `-fno-threadsafe-statics`), без динамической памяти, исключений и лямбд. Они включаются независимо опциями `COGITOR_EXTRA_GARLAND` и `COGITOR_EXTRA_DISPLAY` или одноимёнными символами Kconfig.
+
+### 10.1 LED-гирлянда extra
+
+```mermaid
+flowchart LR
+    Session["iot::Session"] -->|RPC: led_attach · led_detach · led_list · set_led · garland.get · garland.set| LSS["garland::LedStripService"]
+    LSS --> HAL["hal::LedStrip<br/>ESP32 RMT WS2812 · host FakeLedStrip"]
+    GS["garland::GarlandService<br/>Loop-таймер · окна · auto · JSON"] --> LSS
+    Storage["hal::Storage<br/>ключ garland_cfg"] <-->|load/save| GS
+    Eff["effects<br/>paint_frame · normalize_effect"] --> GS
+    GS -->|garland.get / garland.set| Session
+```
+
+`hal::LedStrip` — платформенный контракт адресных лент: `attach(gpio, count)`, `detach`, `detach_all` и `show(gpio, pixels)`; кадр передаётся в порядке проводного протокола (GRB для WS2812). На ESP32 реализация использует RMT TX (разрешение 40 МГц, тайминги WS2812 `0` = 12/36 и `1` = 36/12 отсчётов, старт с MSB, `eot_level=0`, ожидание завершения и такт планировщика), на host — детерминированный `FakeLedStrip` с инъекцией ошибок. `garland::LedStripService` хранит до `COGITOR_LED_MAX_STRIPS` лент (по умолчанию 4) по `gpio` и до `COGITOR_LED_MAX_PIXELS` пикселей на ленту (256); при `attach` существующая лента на том же `gpio` заменяется, `brightness=0` выбирает `COGITOR_LED_DEFAULT_BRIGHTNESS`, яркость применяется при формировании кадра без изменения сохранённых цветов.
+
+Эффекты вынесены в `garland/effects.hpp`: `normalize_effect` (пустое или неизвестное имя → `off`), `effect_needs_tick` (анимированные против статических) и `paint_frame(strips, count, effect, frame, out, cap)`. Поддерживаются 19 эффектов: статические `off`, `white`, `warm`, `red`, `green`, `blue`; анимированные `blink`, `strobe`, `breathe`, `chase`, `comet`, `scanner`, `fill`, `theater`, `sparkle`, `fire`, `rainbow`, `police`, `christmas`. Авторежим выбирает из 13 анимированных эффектов; число команд кадра ограничено `COGITOR_GARLAND_MAX_CMD` (64), ленты без пикселей пропускаются, несколько лент обрабатываются за один кадр.
+
+Конфигурация `garland::Config` хранится в `hal::Storage` под ключом `garland_cfg` (JSON, буфер `COGITOR_GARLAND_CONFIG_MAX`, по умолчанию 1024 байта). Поля и значения по умолчанию:
+
+| Поле JSON | По умолчанию | Смысл |
+| --- | --- | --- |
+| `strips` | `[{"gpio":16,"length":8},{"gpio":17,"length":8}]` (при ёмкости ≥ 2, иначе одна лента) | Список лент `gpio`/`length`; при обновлении список заменяется целиком, длина ограничена 1..256, число лент — ёмкостью |
+| `mode` | `"effect"` | `"auto"` включает циклическую смену эффектов, остальные значения трактуются как `"effect"` |
+| `effect` | `"off"` | Текущий эффект в режиме `"effect"` |
+| `interval_ms` | `200` | Период кадра/тика, ограничен 80..5000 мс |
+| `auto_ms` | `8000` | Полный цикл авторежима; значения меньше 1000 заменяются на 8000 |
+| `brightness` | `32` | Яркость 1..255 (0 заменяется на 32, >255 — на 255) |
+| `tz` | пусто | Строка часового пояса (до 39 символов), сохраняется для верхнего уровня |
+| `quiet` | `enabled=false`, `23:00`–`07:00`, `effect="off"` | Окно тишины: `{enabled, from, to, effect}` |
+| `active` | `enabled=false`, `23:00`–`07:00`, `effect=""` | Окно активности: вне его гирлянда выключена |
+
+`parse_config` применяет частичное обновление к существующей конфигурации: пустой, некорректный или не-объектный JSON возвращает ошибку без изменения `cfg_`; отсутствующие поля сохраняются; дубликаты ключей — побеждает первый; некорректное время `HH:MM` отключает окно; отсутствующий `effect` у окна не перезаписывает уже заданный непустой эффект. Окно трактуется как полуинтервал `[from, to)`: при `from > to` оно переходит через полночь, при `from == to` считается всегда активным. Приоритет отрисовки: если включено окно `active` и текущее время вне его — эффект `off` (окна `quiet` и авторежим не применяются); иначе включённое окно `quiet` внутри интервала даёт его эффект (пустой — `off`); иначе `mode="auto"` циклит автосписок с шагом `auto_ms / max(interval_ms, 200)`; в остальных случаях используется `effect`. Для статического эффекта без включённых окон и не в авторежиме таймер перепланируется на 15 с, для анимированных — на `interval_ms`; таймер живёт на `Loop` и отменяется в `stop()`, который также гасит ленты.
+
+RPC-методы (`LedStripService` и `GarlandService` регистрируют обработчики при первом успешном `start()`):
+
+| Метод | Параметры | Ответ и коды |
+| --- | --- | --- |
+| `led_attach` | `gpio`, `count` (1..256), опционально `brightness` | `{"gpio","count","brightness"}`; `400` — нет параметров/некорректные значения, `500` — ошибка HAL/нет слота |
+| `led_detach` | `gpio` | `{"gpio"}`; `404` — лента не подключена |
+| `led_list` | нет | `{"strips":[{"gpio","count","brightness"}, ...]}` (до 8 записей) |
+| `set_led` | `gpio`, `offset`, `length`, опционально `on` (по умолчанию `true`), `r`/`g`/`b` (по умолчанию 255) | Пустой успешный ответ; `404` — лента не подключена, `400` — выход за границы или `length < 1`; `on=false` задаёт чёрный цвет |
+| `garland.get` | нет | Текущая JSON-конфигурация; `500` — переполнение буфера |
+| `garland.set` | Частичный JSON-объект конфигурации | Обновлённая JSON-конфигурация; `400` — некорректные параметры, `500` — ошибка сохранения/буфера |
+
+До первого запуска сервисов RPC-обработчики ещё не зарегистрированы, поэтому `Session` отвечает `404` неизвестного метода; после `stop()` обработчики остаются и возвращают `503`. Лимиты сессии по умолчанию — `COGITOR_IOT_RPC_PARAMS_MAX=4096` байт на параметры и `COGITOR_IOT_RESP_BUF=4096` байт на ответ, поэтому полный JSON конфигурации помещается в `garland.set`; частичные обновления по-прежнему поддерживаются. `GarlandService` также предоставляет прямые методы `config_json()`, `set_config()` и `paint()` для приложений и тестов.
+
+### 10.2 SPI-дисплей extra
+
+```mermaid
+flowchart LR
+    App["Приложение / сервис"] --> Lcd["display::Lcd<br/>begin · fill · draw_bitmap · draw_text · controls"]
+    Lcd --> Spi["hal::Spi"]
+    Lcd --> Gpio["hal::Gpio<br/>DC (обязателен) · CS · RST · BLK (опциональны)"]
+    Lcd --> Types["display/types.hpp<br/>rgb565 · swap565 · bayer4x4 · rgb565_dithered"]
+    Lcd --> Font["display/font8x8<br/>ASCII 32..127, 8×8"]
+    Board["display::esp32::Esp32Lcd"] --> Lcd
+    Board --> EspHal["hal::esp32::Spi · GpioPin"]
+    Cfg["Kconfig / menuconfig<br/>controller · pins · size · offset · SPI · invert/BGR · chunk"] -.-> Board
+```
+
+`display::Lcd` управляет панелью GC9A01 или ST7789 (выбор в `display::Config::controller`) поверх `hal::Spi` и `hal::Gpio`. `begin()` проверяет конфигурацию, поднимает SPI с `spi_hz`/`spi_mode`, выполняет аппаратный сброс (`RST`, 10+10 мс) или программный `SWRESET` (20 мс), `SLPOUT` (100 мс), `MADCTL` с флагами `swap_xy`/`mirror_x`/`mirror_y`/`bgr`, `COLMOD=0x55`, таблицу инициализации GC9A01 (42 команды) или `RAMCTRL` ST7789 (`0xB0 {0x00, 0xF0}`), включает/выключает инверсию, очищает экран чёрным, включает дисплей (`DISPON`) и подсветку. При ошибке любого шага `begin()` откатывает состояние: `begun_=false`, `CS` в высокий уровень, `BLK` выключен, а повторный вызов начинает инициализацию заново. Задержки идут через `Lcd::Options::delay` (для детерминированных тестов) или `hal::delay_ms`.
+
+Окно задаётся командами `CASET`/`RASET` с учётом `x_offset`/`y_offset` и включительными конечными адресами; `RAMWR` (0x2C) открывает поток пикселей. Работают `fill`, `fill_rect`, `draw_pixel`, `draw_bitmap` и `draw_text`; все операции отсекаются по границам панели, для `draw_bitmap` дополнительно учитывается отрицательное начало (сдвиг источника), а при недостаточном размере `pixels` возвращается `InvalidArg`. `draw_text` рисует символы 8×8 шрифтом ASCII 32..127 цветом `color` на чёрном фоне, переводит строку по `\n`, неизвестные/непечатные символы заменяет пробелом. Пиксели передаются на провод в big-endian порядке через фиксированный буфер `chunk_[COGITOR_DISPLAY_CHUNK_PIXELS * 2]` (по умолчанию 64 пикселя): большие прямоугольники и строки битмапа режутся на пакеты не больше ёмкости, каждая строка битмапа передаётся построчно. `display/types.hpp` даёт `rgb565`, `swap565`, `bayer4x4` и `rgb565_dithered` для подготовки кадров без плавающей точки.
+
+`display::esp32::Esp32Lcd` — обёртка платы: владеет шиной `hal::esp32::Spi` и управляющими `GpioPin` (пины с `-1` не создаются), собирает `Lcd` из `default_pins()`/`default_config()` или пользовательских `Pins`/`Config`/`Lcd::Options` и проксирует `begin()`/`lcd()`. Значения по умолчанию берутся из Kconfig/menuconfig (`COGITOR_DISPLAY_*`):
+
+| Контроллер | Пины по умолчанию (SCK/MOSI/DC/CS/RST/BLK) | SPI | INV | BGR | Размер по умолчанию |
+| --- | --- | --- | --- | --- | --- |
+| GC9A01 (`COGITOR_DISPLAY_CONTROLLER_GC9A01`) | 12/11/8/10/9/-1 | хост 2, 20 МГц, режим 0 | вкл. | вкл. | 240×240 |
+| ST7789 (`COGITOR_DISPLAY_CONTROLLER_ST7789`) | 14/15/10/13/16/21 | хост 2, 40 МГц, режим 3 | вкл. | выкл. | 240×240 |
+
+Для host-тестов используются фейковые `Gpio`/`Spi` с записью команд, данных, уровней `DC`/`CS`/`RST`/`BLK` и инъекцией ошибок; они проверяют точные последовательности инициализации, MADCTL, отсечение, шрифт, chunking и откат при сбоях.
+
+### 10.3 Kconfig и нативная конфигурация сборки
+
+```mermaid
+flowchart LR
+    KC["ports/esp32/components/cogitor-core/Kconfig.projbuild<br/>меню Cogitor IoT SDK"] --> IDF["idf.py menuconfig<br/>sdkconfig.h / CONFIG_*"]
+    IDF --> ESP["ESP-IDF проект<br/>ports/esp32/components/cogitor-*"]
+    CMake["CMakeLists.txt<br/>опции COGITOR_*"] --> Cache["CMake-кэш"]
+    Cache --> UI["ccmake · cmake-gui"]
+    Presets["CMakePresets.json<br/>host · host-garland · stm32-*"] --> Cache
+    Cache --> Gen["cogitor/core/config_generated.hpp"]
+    Gen --> Host["host / Linux / STM32 сборка"]
+```
+
+Для ESP-IDF единственным описанием символов служит `ports/esp32/components/cogitor-core/Kconfig.projbuild` с меню `Cogitor IoT SDK` (`Extras and filesystems`, `Memory and buffers`, `LED strip and garland`, `SPI LCD display`). `idf.py menuconfig` пишет значения в `sdkconfig`, а `config.hpp` превращает `CONFIG_COGITOR_*` в макросы `COGITOR_*`; этот же механизм используется примером `examples/cogitor-iot-garland`, где собственный `main/Kconfig.projbuild` добавляет параметры Wi-Fi, брокера и учётных данных устройства.
+
+Для host/Linux/STM32 то же множество параметров задаётся обычными CMake-опциями из корневого `CMakeLists.txt`; их можно менять интерактивно через `ccmake -S . -B build/host` или `cmake-gui -S . -B build/host`, либо выбирать готовые конфигурации пресетами (в `CMakePresets.json` они настроены на Windows/MinGW Makefiles):
+
+```bash
+cmake --list-presets
+cmake --preset host                 # host-тесты
+cmake --build --preset host
+ctest --preset host
+
+cmake --preset host-garland         # COGITOR_EXTRA_GARLAND=ON, COGITOR_EXTRA_DISPLAY=ON
+cmake --preset stm32-h743           # COGITOR_PORT_STM32=ON, MCU=H743, toolchain arm-none-eabi.cmake
+
+# Linux/WSL: порт ports/linux подключается автоматически при CMAKE_SYSTEM_NAME=Linux
+cmake -S . -B build/host -G Ninja && cmake --build build/host && ctest --test-dir build/host
+```
+
+Пресет `stm32-h743`/`stm32-f407` ожидает переменную окружения `COGITOR_STM32_CMSIS_INCLUDE_DIRS` с каталогами CMSIS; при необходимости добавляются `COGITOR_STM32_FREERTOS`, `COGITOR_STM32_LWIP_SOCKETS` и `COGITOR_MBEDTLS_*`. Значения `COGITOR_*` после конфигурации попадают в `generated/cogitor/core/config_generated.hpp`. Внешние пути (`COGITOR_SPIFFS_DIR`, `COGITOR_LITTLEFS_DIR`, `COGITOR_MBEDTLS_*`) намеренно не вынесены в Kconfig и остаются CMake-переменными.
+
+## 11. Подсистема моторов
 
 `motor::Motor` задаёт общий контракт (состояние, режим, неисправности, позиция, скорость, скважность, возможности). `app::MotorService` регистрирует моторы по строковому id (не более `COGITOR_MOTOR_MAX_MOTORS`), опрашивает их по таймеру `Loop` и публикует снимок состояния в телеметрию.
 
@@ -793,7 +959,7 @@ flowchart TB
 - Коды ошибок RPC: `400` — некорректные параметры, `404` — мотор не найден, `409` — активна неисправность, `501` — неподдерживаемая возможность, `503` — сервис не запущен.
 - `DcMotor` поддерживает замкнутые контуры скорости/позиции через PID и `VelocityRamp`; `StepperMotor` ограничивает скорость/ускорение и отслеживает позицию по выданным импульсам; `ServoMotor` управляет шириной импульса.
 
-## 11. Файловые системы и блочные носители
+## 12. Файловые системы и блочные носители
 
 Хранилище разделено на два контракта: `hal::BlockDevice` описывает байтово-адресуемый блочный носитель (flash-раздел или SD-карту), а `fs::FileSystem` — транспортно-независимую файловую систему поверх такого носителя. Прикладной код работает только с `fs::FileSystem` и не зависит от конкретного бэкенда.
 
@@ -850,31 +1016,33 @@ if (card.init() == cogitor::Status::Ok) {
 }
 ```
 
-## 12. Платформенные порты
+## 13. Платформенные порты
 
 ```mermaid
 flowchart LR
-    HAL["hal::Stream / Datagram / Tls / Storage / BlockDevice / Gpio / Uart / Spi / I2c / Pwm / Encoder / Sdio"]
-    HOST["ports/host<br/>MemoryStorage · MemoryBlockDevice · FakeGpio/Uart/Spi/I2c<br/>TCP/UDP sockets · loop_hooks"]
+    HAL["hal::Stream / Datagram / Tls / Storage / BlockDevice / NetLink / Gpio / Uart / Spi / I2c / Pwm / Encoder / Sdio"]
+    HOST["ports/host<br/>MemoryStorage · MemoryBlockDevice · FakeNetLink · FakeGpio/Uart/Spi/I2c<br/>TCP/UDP sockets · loop_hooks"]
     LINUX["ports/linux<br/>OS sockets · Storage · GPIO/UART/SPI/I2C/PWM/Encoder<br/>mbedTLS DTLS опционально"]
     STM32["ports/stm32<br/>CMSIS · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO<br/>SD-карта через SdCardBlockDevice · FreeRTOS / lwIP опционально"]
-    ESP["ports/esp32<br/>NVS · FlashBlockDevice · lwIP · esp-tls · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO"]
+    ESP["ports/esp32<br/>NVS · FlashBlockDevice · lwIP · esp-tls · WifiSta · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO<br/>RMT WS2812 · Esp32Lcd"]
     HOST -.-> HAL
     LINUX -.-> HAL
     STM32 -.-> HAL
     ESP -.-> HAL
 ```
 
+Подъём сетевого интерфейса тоже входит в HAL: `hal::NetLink` описывает ссылку порта (`start()` неблокирующий, `stop()`, `link_up()`), а `hal::wait_link(link, timeout_ms, poll_ms)` опрашивает ссылку до получения IP. На ESP32 контракт реализует `hal::esp32::WifiSta` (`esp_netif`, event loop, авто-переподключение при обрыве), на host — детерминированный `FakeNetLink`; приложению не нужно работать с `esp_wifi` напрямую.
+
 | Порт | Подключение | Особенности |
 | --- | --- | --- |
-| `host` | `COGITOR_PORT_HOST=ON` (по умолчанию) | Детерминированные фейки GPIO/UART/SPI/I2C, `MemoryStorage` и `MemoryBlockDevice` (с инъекцией ошибок), POSIX-сокеты для TCP/UDP, `loop_hooks`; основа host-тестов |
+| `host` | `COGITOR_PORT_HOST=ON` (по умолчанию) | Детерминированные фейки GPIO/UART/SPI/I2C, `FakeNetLink`, `MemoryStorage` и `MemoryBlockDevice` (с инъекцией ошибок), POSIX-сокеты для TCP/UDP, `loop_hooks`; основа host-тестов |
 | `linux` | Автоматически при `CMAKE_SYSTEM_NAME=Linux` | Реальные сокеты и системные драйверы для Debian/Ubuntu/Raspberry Pi OS; DTLS через `common/mbedtls_dtls.cpp` при `COGITOR_ENABLE_DTLS=ON`; SD-карта и файловые системы доступны через общий `cogitor_fs` |
 | `stm32` | `COGITOR_PORT_STM32=ON` | ARM GNU Toolchain, CMSIS, STM32H743 (Cortex-M7, `fpv5-d16`) и STM32F407 (Cortex-M4, `fpv4-sp-d16`); опционально FreeRTOS и lwIP-сокеты; UART/SPI/PWM/Encoder/SDIO и др.; SD-карта подключается как `SdCardBlockDevice` поверх `hal::Sdio` |
-| `esp32` | ESP-IDF компонент `ports/esp32/cogitor` | `NvsStorage` с отображением ключей в 15-символьные NVS-ключи, `FlashBlockDevice` поверх `esp_partition`, lwIP TCP/UDP, `esp-tls` (CA или PSK), GPIO/UART/SPI/I2C/PWM/Encoder/SDIO; SPIFFS включён по умолчанию, LittleFS — опцией `COGITOR_FS_LITTLEFS`, HTTP extra — опцией `COGITOR_EXTRA_HTTP` (по умолчанию `ON`), OTA extra — опцией `COGITOR_EXTRA_OTA` (по умолчанию `ON`) |
+| `esp32` | ESP-IDF компоненты `ports/esp32/components/cogitor-*` (порт — `cogitor-esp32`) | `NvsStorage` с отображением ключей в 15-символьные NVS-ключи, `FlashBlockDevice` поверх `esp_partition`, lwIP TCP/UDP, `esp-tls` (CA или PSK), Wi-Fi STA (`WifiSta` поверх `esp_netif`/`esp_wifi`, авто-переподключение, ожидание IP через `hal::wait_link`), GPIO/UART/SPI/I2C/PWM/Encoder/SDIO; `idf.py menuconfig` выбирает `CONFIG_COGITOR_EXTRA_EXTENSIONS` (`ON`), `CONFIG_COGITOR_EXTRA_HTTP` (`ON`), `CONFIG_COGITOR_EXTRA_OTA` (`ON`), `CONFIG_COGITOR_EXTRA_WS` (`ON`), `CONFIG_COGITOR_EXTRA_GARLAND` (`OFF`, RMT WS2812), `CONFIG_COGITOR_EXTRA_DISPLAY` (`OFF`, GC9A01/ST7789 через `Esp32Lcd`), `CONFIG_COGITOR_FS_SPIFFS` (`ON` по умолчанию) и `CONFIG_COGITOR_FS_LITTLEFS` (`OFF`) |
 
 Требования к STM32-порту и netbridge задаются через CMake-переменные и toolchain-файл; пути к внешним SDK не зашиты в исходники и передаются извне (например, `COGITOR_NETBRIDGE_DIR`, `COGITOR_MBEDTLS_*`, каталоги CMSIS/FreeRTOS/lwIP через кэш CMake).
 
-## 13. Интеграция netbridge
+## 14. Интеграция netbridge
 
 Netbridge предоставляет устройству сетевой интерфейс, поверх которого работают штатные сокеты и MQTT/CoAP. На ESP32 интеграция оформлена как сервис `app::NetbridgeEsp32`, на STM32 — как библиотека `cogitor_netbridge_stm32` с сервисом `app::NetbridgeStm32`.
 
@@ -907,9 +1075,9 @@ flowchart LR
 - **STM32.** `NetbridgeStm32` регистрирует socket-capable lwIP netif, работает в отдельной задаче FreeRTOS и требует `NO_SYS=0` и включённых сокетов lwIP. Требуется `COGITOR_PORT_STM32=ON`, `COGITOR_STM32_FREERTOS=ON`, `COGITOR_STM32_LWIP_SOCKETS=ON` и `COGITOR_NETBRIDGE_DIR`. Транспорт физического канала выбирается `NETLINK_TRANSPORT=uart|spi`; MAC-адрес выводится из уникального идентификатора STM32. Сервис поддерживает Wi-Fi-учётные данные, DHCP и отчёт о статусе ассоциации.
 - **ESP32.** `NetbridgeEsp32` запускает `net::NetLinkTask`, поднимает `esp_netif` и назначает его интерфейсом по умолчанию, чтобы `hal::net_up()`, `hal::net_ip()` и сокетные адаптеры работали через bridged-канал. Сервис умеет настраивать и подключать Wi-Fi.
 - **Порядок запуска.** В обоих примерах `ServiceManager` добавляет netbridge первым, а `IotService` — с маской зависимости `1u`. `IotService` получает `NetUp`/`NetDown` и не начинает подключение, пока сеть недоступна.
-- **Пример приложения.** `examples/netbridge/netbridge_example_app.hpp` собирает `Loop`, `mqtt::Client`, `MqttTransport`, `Session` и `IotService`, регистрирует RPC `ping` и периодическую телеметрию.
+- **Пример приложения.** `examples/netbridge/netbridge_example_app.hpp` собирает `Loop`, `mqtt::Client`, `MqttTransport`, `Session`, `IotService` и `MetricsService`, регистрирует RPC `ping`. В ESP32-примере в `MetricsService` добавляется источник `app::NetbridgeMetrics`, поэтому кадр содержит состояние netlink, Wi-Fi и счётчики моста.
 
-## 14. Бюджет памяти
+## 15. Бюджет памяти
 
 Значения по умолчанию задаются в корневом `CMakeLists.txt` и попадают в сгенерированный `cogitor/core/config_generated.hpp`; `include/cogitor/core/config.hpp` использует их, а при отсутствии заголовка — безопасные значения по умолчанию.
 
@@ -961,8 +1129,14 @@ flowchart LR
 | `COGITOR_SSE_EVENT_MAX` | 64 | Максимальная длина имени события SSE, байт |
 | `COGITOR_SSE_DATA_MAX` | 512 | Максимальный размер data события SSE с учётом переводов строк, байт |
 | `COGITOR_SSE_ID_MAX` | 128 | Максимальная длина last-event-id SSE, байт |
+| `COGITOR_LED_MAX_STRIPS` | 4 | Максимум одновременно подключённых LED-лент и записей `strips` в конфигурации |
+| `COGITOR_LED_MAX_PIXELS` | 256 | Максимум пикселей на одну ленту в `LedStripService` |
+| `COGITOR_LED_DEFAULT_BRIGHTNESS` | 32 | Яркость по умолчанию, если `attach`/`led_attach` не задали её |
+| `COGITOR_GARLAND_CONFIG_MAX` | 1024 | Размер JSON-буфера конфигурации гирлянды, байт |
+| `COGITOR_GARLAND_MAX_CMD` | 64 | Максимум команд `paint_frame` за один кадр |
+| `COGITOR_DISPLAY_CHUNK_PIXELS` | 64 | Пикселей в буфере пакетной передачи `Lcd` (2 байта на пиксель); в `Lcd` выделяется статический массив |
 
-## 15. Безопасность
+## 16. Безопасность
 
 - **CoAP по умолчанию использует DTLS-PSK.** Конструктор `CoapTransport(hal::DtlsDatagram&, ...)` требует `CoapSecurity::DtlsPsk`; обычный UDP возможен только через отдельный конструктор с `Datagram&` и явным `CoapSecurity::PlainUdp`.
 - **Производные PSK.** Если `CoapTransportOptions::psk` не задан, ключом служат 64 ASCII-символа hex от `SHA-256(access_token)`; identity по умолчанию — `<product>.<device>`.
@@ -973,13 +1147,31 @@ flowchart LR
 - **Строгий HTTP-фрейминг.** Дублирующиеся или конфликтующие `Content-Length`/`Transfer-Encoding`, неизвестные transfer coding, obs-fold и нестрогие переводы строк отклоняются; заголовки `Content-Length`, `Transfer-Encoding` и `Connection` принадлежат только клиенту/серверу. Лимиты `max_body_bytes`, размеров заголовков и маршрутов ограничивают расход памяти на недоверенный ввод. Это снижает поверхность атак класса request smuggling, но не заменяет аутентификацию и TLS на границе.
 - **WebSocket handshake и кадры.** Клиент проверяет `Sec-WebSocket-Accept` как `Base64(SHA1(key + GUID))`, единственность `Upgrade`/`Sec-WebSocket-Accept`, HTTP/1.1 и отсутствие расширений; сервер принимает только GET/HTTP/1.1 с корректным `Host`, `Connection: upgrade`, `Upgrade: websocket`, версией `13` и каноническим ключом. Нарушения маскирования по роли, RSV-битов, канонических длин, control-кадров и UTF-8 завершаются протокольным close (`1002`/`1007`/`1009`), а сборка сообщений ограничена `COGITOR_WS_MAX_MESSAGE`. Расширения (включая compression) не поддерживаются; TLS для `wss://` обеспечивается передачей `hal::TlsStream`. Приложение отвечает за аутентификацию и авторизацию апгрейда в обработчике/маршруте.
 - **SSE-ввод и вывод.** Парсер и клиент ограничивают длину строки, события, данных и id фиксированными ёмкостями и переходят в липкую ошибку при переполнении; `Writer` до записи отклоняет CR/LF/NUL, предотвращая инъекцию полей. `sse::Client` принимает только `200 OK` с медиатипом `text/event-stream`; для HTTPS используется `hal::TlsStream`. Содержимое событий остаётся недоверенными данными и должно валидироваться приложением.
+- **LED-гирлянда и дисплей.** RPC гирлянды проверяют наличие и диапазоны `gpio`/`offset`/`length`/размера, а `parse_config` ограничивает длины, интервалы и буферы фиксированными ёмкостями; неизвестные и некорректные поля не расширяют состояние. Произвольные строки эффектов, значения `tz` и RPC-вызовы остаются недоверенным вводом: приложение отвечает за аутентификацию/авторизацию RPC и ограничение частоты смены кадров, чтобы не занять `Loop`. Драйвер дисплея и RMT-реализация лент захватывают переданные SPI/GPIO-линии; корректность назначения пинов остаётся ответственностью интегратора платы.
 - **Хранение секретов.** `hal::Storage` (NVS на ESP32, файловое/памятное хранилище на других портах) используется для конфигурации и учётных данных; ключи не выводятся в логи и не должны попадать в примеры и репозиторий.
+- **Прошивка уже залоченной платы ESP32.** Secure Boot не является обязательным для SDK: обычные платы собираются с `examples/netbridge/esp32/sdkconfig.defaults` и прошиваются штатным `idf.py flash`. Для платы ESP32-S3, уже переведённой в Secure Boot v2 + Flash Encryption и Secure Download Mode, предусмотрены опциональный профиль `examples/netbridge/esp32/sdkconfig.defaults.secure` и совместимая таблица разделов `partitions_secure.csv` (16 МБ flash, `ota_0` по `0x20000`, таблица разделов по `0x10000`). Профиль включает `CONFIG_SECURE_BOOT` и `CONFIG_SECURE_FLASH_ENC_ENABLED`, но не содержит ключей и собирает неподписанный app.
+- **Инструмент `tools/cogitor_flash_secure.py`.** Он разрешает OTA-слот, `otadata` и `nvs` из partition CSV (или принимает явный `--addr`), проверяет размер app, при `--key-digest` сверяет digest ключа через `espsecure.py digest_rsa_public_key`, подписывает образ RSA-PSS через `sign_data --version 2`, проверяет подпись `verify_signature` и пишет образ в слот через `esptool.py --no-stub --encrypt` (baud `115200` по умолчанию). `--erase-otadata` опционально стирает `otadata` перед записью, чтобы загрузчик выбрал `ota_0`; `--erase-nvs` опционально стирает раздел `nvs` (например, при переходе с прошивки, использовавшей NVS-шифрование). Инструмент не трогает bootloader и partition table, имеет режимы `--sign-only` и `--dry-run` и не принимает приватные ключи из репозитория.
+- **Необратимость Secure Boot.** eFuse-биты Secure Boot, Flash Encryption и Secure Download Mode нельзя сбросить обратно в обычный режим; без соответствующего ключа плата не примет новый образ, а потеря обоих ключей исключает UART-обновление. В Secure Download Mode недоступны `idf.py flash`, stub и JTAG; запись возможна только подписанным образом с `--encrypt`. Для обновления bootloader или partition table нужна отдельная подписанная процедура и понимание ограничений SDM.
 - **Сверка времени.** NTP-смещение применяется только при настроенном `epoch_clock` и только если измеренный RTT не превышает 30 секунд; иначе ответ игнорируется.
 - **Сетевые события.** `IotService` останавливает сессию при `NetDown`, сбрасывает NTP/метрики и возобновляет подключение с backoff после восстановления сети.
 
-## 16. Тестирование и матрица сборок
+```mermaid
+flowchart LR
+    Cfg["sdkconfig.defaults.secure<br/>partitions_secure.csv"] --> Build["idf.py build"]
+    Build --> App["unsigned app.bin"]
+    Key["RSA private key<br/>вне репозитория"] --> Check["cogitor_flash_secure.py<br/>проверка digest"]
+    Digest["digest ключа"] --> Check
+    Check --> Sign["espsecure sign_data -v 2"]
+    App --> Sign
+    Sign --> Signed["signed app.bin"]
+    Signed --> Verify["espsecure verify_signature"]
+    Verify --> Flash["esptool --no-stub --encrypt<br/>ota_0"]
+    Flash --> Board["ESP32-S3 Secure Download Mode"]
+```
 
-Host-тесты не требуют оборудования: HAL-порты представлены фейками, а MQTT/CoAP-взаимодействие проходит через детерминированный `FakeStream` и управляемые часы. Интеграционные тесты MQTT, AliCloud и ThingsBoard поднимают реальные `Session`, `IotService`, транспорты и `MqttTransport`/`AlinkTransport`/`ThingsBoardTransport` поверх `FakeStream`, проверяя топики, форматы пакетов, RPC, атрибуты, NTP, логи, метрики, потерю связи, переподключение и остановку. Тесты HTTP работают поверх детерминированного `TestStream` с управляемыми чтениями, обрывами и ошибками записи и проверяют как точный проводной формат, так и сценарии клиент-сервер. Тесты OTA используют `FakeDownloader`, `FakeTarget`, `ScriptedBlockDevice`, `MemoryBlockDevice` и тот же `TestStream`: они покрывают разбор манифеста/URL, геометрию и ошибки блочного target, все исходы updater, отмену и повторное использование, а при `COGITOR_OTA_HAVE_HTTP` — HTTP-загрузчик и сквозной сценарий `Updater + HttpDownloader + BlockDeviceTarget`. Тесты WebSocket/SSE работают поверх того же `TestStream`: проверяются точный формат upgrade-запросов/ответов, кадры всех длин и ролей, фрагментация, protocol/close-коды, таймауты, handshake-ошибки клиента и сервера, SSE-парсер на границах чанков и все режимы фрейминга тела SSE-клиента.
+## 17. Тестирование и матрица сборок
+
+Host-тесты не требуют оборудования: HAL-порты представлены фейками, а MQTT/CoAP-взаимодействие проходит через детерминированный `FakeStream` и управляемые часы. Интеграционные тесты MQTT, AliCloud и ThingsBoard поднимают реальные `Session`, `IotService`, транспорты и `MqttTransport`/`AlinkTransport`/`ThingsBoardTransport` поверх `FakeStream`, проверяя топики, форматы пакетов, RPC, атрибуты, NTP, логи, метрики, потерю связи, переподключение и остановку. Тесты HTTP работают поверх детерминированного `TestStream` с управляемыми чтениями, обрывами и ошибками записи и проверяют как точный проводной формат, так и сценарии клиент-сервер. Тесты OTA используют `FakeDownloader`, `FakeTarget`, `ScriptedBlockDevice`, `MemoryBlockDevice` и тот же `TestStream`: они покрывают разбор манифеста/URL, геометрию и ошибки блочного target, все исходы updater, отмену и повторное использование, а при `COGITOR_OTA_HAVE_HTTP` — HTTP-загрузчик и сквозной сценарий `Updater + HttpDownloader + BlockDeviceTarget`. Тесты WebSocket/SSE работают поверх того же `TestStream`: проверяются точный формат upgrade-запросов/ответов, кадры всех длин и ролей, фрагментация, protocol/close-коды, таймауты, handshake-ошибки клиента и сервера, SSE-парсер на границах чанков и все режимы фрейминга тела SSE-клиента. Тесты гирлянды и дисплея используют детерминированные `FakeLedStrip`/`TestStorage`/управляемое время и фейковые `Gpio`/`Spi` с записью проводных команд и инъекцией ошибок; они собираются только при включённых соответствующих extra. Python-тест `tests/test_cogitor_flash_secure.py` подменяет `espsecure.py`/`esptool.py` и проверяет secure-flash инструмент без оборудования и без ESP-IDF (парсинг partition CSV, выбор слота, границы размеров, digest, команды подписи/верификации/`--no-stub --encrypt`, `erase_region`, dry-run и ошибки дочерних процессов).
 
 | Тест | Что проверяет |
 | --- | --- |
@@ -988,15 +1180,21 @@ Host-тесты не требуют оборудования: HAL-порты п�
 | `test_coap` | Кодек и клиент CoAP, Observe, Block1/Block2, ретрансмиссии |
 | `test_mqtt` | Клиент MQTT 5, keepalive, QoS, подписки и интеграционный сценарий с `IotService` |
 | `test_session`, `test_iot_service` | Сессия, RPC, атрибуты, NTP, логи, метрики, переподключение |
+| `test_metrics` | `MetricsService`: форма кадра и порядок источников, молчащий источник, переполнение буфера (`NoMem` без отправки), офлайн (`Closed`), ошибка отправки, переполнение таблицы источников, жизненный цикл и таймер, ручной режим, дефолтный `hal::uptime_s()`, интеграция с `ServiceManager` |
+| `test_netlink` | `hal::NetLink` и `hal::wait_link` поверх `FakeNetLink`: ссылка поднята сразу, подъём после N опросов, таймаут, нулевой таймаут, клампинг `poll_ms`, статус `start()` и `stop()` |
 | `test_motor` | PID, `VelocityRamp`, DC/Stepper/Servo, `MotorService` и RPC моторов |
 | `test_fs` | `MemoryBlockDevice`, SD-драйвер (SDHC/SDSC, последовательность команд, RMW, стирание, таймауты, ошибки шины), LittleFS и SPIFFS (общий набор операций, персистентность, форматирование, переполнение, повреждённый/пустой носитель, инъекция ошибок, валидация геометрии, интеграция с SD) |
 | `test_http` | `Headers`, разбор/сериализация сообщений, `BodyReader`; `http::Client` (Host/фрейминг/keep-alive/валидация/1xx/сжатые и chunked ответы, ошибки, лимиты тела); `http::Server` (маршруты, 404/405/501/431/417/413/408, `Expect: 100-continue`, pipelining, чтение/отбрасывание тела, fixed/chunked/close-delimited ответы, HEAD/204/304, ограничения и некорректные вызовы API, roundtrip с клиентом) |
 | `test_ota` | `parse_manifest`/`parse_url` (все поля, типы, переполнения, IPv6, порты, схемы, недопустимые символы), SHA-256 хелперы; `BlockDeviceTarget` (геометрия, границы региона, стирание/программирование/`sync`, ошибки, `abort`/повтор); `Updater` (успех, `progress_step`, неизвестный размер, `max_image_bytes`, несовпадения размеров и SHA, ошибки target/downloader, отмена во всех точках, `Busy`/реентерабельность, повторное использование); `HttpDownloader` (Host/порт/IPv6, 200/chunked/close-delimited/1xx, не-200 и редиректы, ошибки потока и sink, keep-alive) и сквозной сценарий OTA поверх `MemoryBlockDevice` |
 | `test_ws` | HTTP upgrade (клиент/сервер, валидация запросов и ответов, сохранение байтов после 101, повторный `request()` → `Busy`); WS helpers (RFC accept-вектор, ключи, коды close); `ws::Connection` (все длины кадров, маскирование по роли, фрагментация, control-кадры между фрагментами, ping/pong, close handshake и эхо, UTF-8, protocol-коды `1002`/`1007`/`1009`, таймауты, обрыв потока); `WebSocketClient` и `WebSocketServer` (успешный handshake, subprotocol, все отклонения 400/405/426 и ошибки ответа 101); `sse::Parser` (BOM, CR/LF/CRLF через границы чанков, комментарии, многострочные data, id/retry, лимиты, липкие ошибки); `sse::Writer` (точный формат, инъекции, ошибки sink); `sse::Client` (chunked, Content-Length, close-delimited, trailers, таймаут простоя с продолжением, ошибки фрейминга и открытия, сброс состояния) |
+| `test_extensions` | `extensions::ExtensionService`: список/информация/статус, манифесты, `config-get`/`config-set`, `start`/`stop`/`restart`, `transport.set`, зависимости и refs, ошибки и отсутствие конфигурации |
+| `test_garland` | `hal::LedStrip` и `LedStripService` (attach/replace/detach/ёмкости/ошибки HAL, RPC `led_attach`/`led_detach`/`led_list`/`set_led`, границы и коды `400`/`404`/`503`); все 19 эффектов и `normalize_effect`/`effect_needs_tick`/`paint_frame` (ленты, длины, лимит команд, HSV/формулы кадров); JSON-конфигурация `write_config`/`parse_config` (полный roundtrip, частичные обновления, клампинг, окна `HH:MM`, дубликаты, ошибки без изменения состояния); `GarlandService` (загрузка/сохранение, окна `quiet`/`active` с переходом через полночь, авторежим, перепланирование таймера, перезапуск, RPC `garland.get`/`garland.set`, все ветки отрисовки) |
+| `test_display` | `display/types` (RGB565, `swap565`, Байер, дизеринг) и шрифт 8×8 (строки глифов, ASCII 32..127, замены); валидация `Lcd::begin` и откат при ошибках SPI на каждом шаге; точные последовательности ST7789 и GC9A01 (сброс, MADCTL, COLMOD, таблица GC9A01 из 42 команд, RAMCTRL, инверсия, CASET/RASET, RAMWR, DISPON); отсечение `fill_rect`/`draw_bitmap`/`draw_text`, отрицательное начало, chunking и лимиты `COGITOR_DISPLAY_CHUNK_PIXELS`, управление дисплеем/инверсией/подсветкой, значения по умолчанию `Esp32Lcd` из `COGITOR_DISPLAY_*` |
+| `test_cogitor_flash_secure.py` | `tools/cogitor_flash_secure.py`: dry-run, sign-only/verify, выбор `ota_0`/`ota_1` из CSV и явный `--addr`, проверка размеров app и подписанного образа, digest ключа (совпадение/несовпадение/формат), `erase_region` для `otadata`/`nvs` перед `write_flash`, окружения `COGITOR_SECURE_BOOT_KEY`/`COGITOR_FLASH_PORT`/`IDF_PATH`/`IDF_PYTHON_ENV_PATH`, ошибки аргументов, файлов и дочерних процессов |
 | `test_alicloud` | Кодек Alink, темы, маппинг свойств/сервисов/desired/NTP/OTA и интеграционный сценарий |
 | `test_thingsboard` | Standard/Short-топики, телеметрия, атрибуты, RPC и интеграционный сценарий |
 | `test_linux` | Linux-порт: сокеты, storage, GPIO/UART/SPI/I2C/PWM/Encoder |
-| Проверки заголовков | Каждый публичный заголовок (включая `http`, `ota`, `ws` и `sse`) и заголовки портов компилируются отдельно |
+| Проверки заголовков | Каждый публичный заголовок (включая `http`, `ota`, `ws`, `sse`, `garland`, `display`) и заголовки портов компилируются отдельно |
 
 Типовые конфигурации сборки:
 
@@ -1004,7 +1202,10 @@ Host-тесты не требуют оборудования: HAL-порты п�
 | --- | --- |
 | Host | `COGITOR_PORT_HOST=ON`, `COGITOR_BUILD_TESTS=ON`, опционально адаптеры, HTTP, WebSocket/SSE и OTA extra (`COGITOR_EXTRA_HTTP=ON`, `COGITOR_EXTRA_WS=ON`, `COGITOR_EXTRA_OTA=ON` по умолчанию); проверены комбинации OTA без HTTP (`COGITOR_EXTRA_HTTP=OFF`), сборка без OTA (`COGITOR_EXTRA_OTA=OFF`), сборка без WebSocket/SSE (`COGITOR_EXTRA_WS=OFF`), сборка без HTTP и WebSocket/SSE (`COGITOR_EXTRA_HTTP=OFF`, `COGITOR_EXTRA_WS=OFF`) и фатальная ошибка конфигурации при `COGITOR_EXTRA_HTTP=OFF`, `COGITOR_EXTRA_WS=ON` |
 | Host с файловыми системами | Дополнительно `COGITOR_FS_LITTLEFS=ON` + `COGITOR_LITTLEFS_DIR=<путь>`, `COGITOR_FS_SPIFFS=ON` + `COGITOR_SPIFFS_DIR=<путь>` |
+| Host с гирляндой и дисплеем | `COGITOR_EXTRA_GARLAND=ON`, `COGITOR_EXTRA_DISPLAY=ON`; проверены комбинации с выключенными extra (`OFF`/`OFF`), выбор GC9A01 и ST7789 через CMake-кэш и пресет `host-garland`, разные `COGITOR_DISPLAY_CHUNK_PIXELS`/размеры панели |
+| Host/Linux/STM32 через пресеты и ccmake | `CMakePresets.json`: `host`, `host-garland`, `stm32-h743`, `stm32-f407` (Windows/MinGW); на Linux — `ccmake`/`cmake-gui` или `cmake -G Ninja`; интерактивное редактирование `COGITOR_*` |
 | Linux | `CMAKE_SYSTEM_NAME=Linux`, `COGITOR_BUILD_TESTS=ON`; при необходимости `COGITOR_ENABLE_DTLS=ON` и `COGITOR_MBEDTLS_*` |
 | STM32 bare-metal/FreeRTOS | `COGITOR_PORT_STM32=ON`, toolchain `arm-none-eabi.cmake`, выбор MCU H743/F407, опционально FreeRTOS и lwIP-сокеты |
 | STM32 netbridge | Дополнительно `COGITOR_NETBRIDGE_STM32=ON`, `COGITOR_NETBRIDGE_DIR=<путь>`, `NETLINK_TRANSPORT=uart|spi` |
-| ESP32 | ESP-IDF проект с компонентом `ports/esp32/cogitor`; пример `examples/netbridge/esp32` |
+| ESP32 | ESP-IDF-проект подключает `ports/esp32/components/cogitor-*` через `EXTRA_COMPONENT_DIRS`; `idf.py menuconfig` использует `ports/esp32/components/cogitor-core/Kconfig.projbuild`; примеры `examples/cogitor-iot-garland` и `examples/netbridge/esp32` |
+| ESP32-S3 secure | Профиль `sdkconfig.defaults.secure` + `partitions_secure.csv` в обоих примерах: сборка ESP-IDF 5.5.1 под `esp32s3` (flash 16MB, table offset `0x10000`, `ota_0` `0x20000`), подпись и прошивка через `tools/cogitor_flash_secure.py` |

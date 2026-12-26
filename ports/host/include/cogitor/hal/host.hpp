@@ -12,6 +12,8 @@
 #include "cogitor/hal/encoder.hpp"
 #include "cogitor/hal/gpio.hpp"
 #include "cogitor/hal/i2c.hpp"
+#include "cogitor/hal/led_strip.hpp"
+#include "cogitor/hal/netlink.hpp"
 #include "cogitor/hal/pwm.hpp"
 #include "cogitor/hal/sdio.hpp"
 #include "cogitor/hal/spi.hpp"
@@ -101,6 +103,28 @@ public:
 
 private:
     std::intptr_t fd_ = -1;
+};
+
+class FakeNetLink final : public NetLink {
+public:
+    Status start() override;
+    void stop() noexcept override;
+    bool link_up() const noexcept override;
+
+    void set_start_status(Status status) noexcept { start_status_ = status; }
+    /// Number of link_up() polls that still report a down link (0 = up at once).
+    void set_up_after_polls(uint32_t polls) noexcept { up_after_ = polls; }
+
+    uint32_t start_calls() const noexcept { return start_calls_; }
+    uint32_t stop_calls() const noexcept { return stop_calls_; }
+    uint32_t polls() const noexcept { return polls_; }
+
+private:
+    Status start_status_ = Status::Ok;
+    uint32_t up_after_ = 0;
+    uint32_t start_calls_ = 0;
+    uint32_t stop_calls_ = 0;
+    mutable uint32_t polls_ = 0;
 };
 
 class FakeGpio final : public Gpio {
@@ -246,6 +270,42 @@ private:
     Status error_ = Status::Ok;
     uint32_t begin_count_ = 0;
     uint32_t reset_count_ = 0;
+};
+
+class FakeLedStrip final : public LedStrip {
+public:
+    Status attach(int gpio, uint16_t count) override;
+    void detach(int gpio) noexcept override;
+    void detach_all() noexcept override;
+    bool attached(int gpio) const noexcept override;
+    Status show(int gpio, std::span<const LedPixel> pixels) override;
+
+    void set_error(Status err) noexcept { show_error_ = err; }
+    void set_attach_error(Status err) noexcept { attach_error_ = err; }
+    void reset();
+
+    uint32_t attach_calls() const noexcept { return attach_calls_; }
+    uint32_t detach_calls() const noexcept { return detach_calls_; }
+    uint32_t show_calls() const noexcept { return show_calls_; }
+    uint32_t shows_for(int gpio) const noexcept;
+    const std::vector<LedPixel>* frame(int gpio) const noexcept;
+
+private:
+    struct Entry {
+        int gpio = -1;
+        uint16_t count = 0;
+        std::vector<LedPixel> frame;
+        uint32_t shows = 0;
+    };
+    Entry* find(int gpio) noexcept;
+    const Entry* find(int gpio) const noexcept;
+
+    std::vector<Entry> entries_;
+    Status show_error_ = Status::Ok;
+    Status attach_error_ = Status::Ok;
+    uint32_t attach_calls_ = 0;
+    uint32_t detach_calls_ = 0;
+    uint32_t show_calls_ = 0;
 };
 
 struct FakeSdioCall {

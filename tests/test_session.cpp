@@ -220,7 +220,8 @@ int rpc_open(std::string_view, JsonWriter& w)
 
 int rpc_overflow(std::string_view, JsonWriter& w)
 {
-    char big[600];
+    constexpr size_t kOverflow = static_cast<size_t>(COGITOR_IOT_RESP_BUF) + 64;
+    char big[kOverflow];
     for (char& c : big) {
         c = 'x';
     }

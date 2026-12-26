@@ -1,0 +1,32 @@
+menu "Cogitor IoT garland example"
+
+    config COGITOR_GARLAND_WIFI_SSID
+        string "Wi-Fi SSID"
+        default ""
+
+    config COGITOR_GARLAND_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+    config COGITOR_GARLAND_MQTT_HOST
+        string "MQTT broker host"
+        default "iot-mqtt.cogitor.dev"
+
+    config COGITOR_GARLAND_MQTT_PORT
+        int "MQTT broker port"
+        range 1 65535
+        default 8883
+
+    config COGITOR_GARLAND_PRODUCT_ID
+        string "Cogitor product id"
+        default ""
+
+    config COGITOR_GARLAND_DEVICE_ID
+        string "Cogitor device id"
+        default ""
+
+    config COGITOR_GARLAND_ACCESS_TOKEN
+        string "Cogitor device access token"
+        default ""
+
+endmenu

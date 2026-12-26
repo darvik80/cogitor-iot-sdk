@@ -1,9 +1,11 @@
 #include "cogitor/hal/system.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <random>
+#include <thread>
 
 #include "cogitor/hal/host.hpp"
 
@@ -17,6 +19,13 @@ uint32_t now_ms() noexcept
 uint64_t uptime_s() noexcept
 {
     return now_ms() / 1000u;
+}
+
+void delay_ms(uint32_t ms) noexcept
+{
+    if (ms > 0u) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
 }
 
 void reboot(uint32_t delay_ms) noexcept

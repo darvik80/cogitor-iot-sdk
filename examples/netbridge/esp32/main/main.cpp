@@ -1,6 +1,7 @@
 #include <cstdint>
 
 #include "cogitor/app/netbridge_esp32.hpp"
+#include "cogitor/app/netbridge_metrics.hpp"
 #include "cogitor/app/service_manager.hpp"
 #include "cogitor/core/loop.hpp"
 #include "cogitor/hal/esp32.hpp"
@@ -48,8 +49,14 @@ extern "C" void app_main(void)
     }
 
     static app::NetbridgeEsp32 netbridge;
+    static app::NetbridgeMetrics netbridge_metrics(netbridge);
+    if (app.metrics().add_source(netbridge_metrics) != Status::Ok) {
+        return;
+    }
+
     app::ServiceManager services;
-    if (!services.add(netbridge) || !services.add(app.iot(), 1u)) {
+    if (!services.add(netbridge) || !services.add(app.iot(), 1u) ||
+        !services.add(app.metrics(), 1u << 1)) {
         return;
     }
     if (!services.bring_up()) {

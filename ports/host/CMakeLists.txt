@@ -6,7 +6,9 @@ add_library(cogitor_port_host STATIC
     src/tcp_stream.cpp
     src/udp_datagram.cpp
     src/gpio_uart.cpp
-    src/bus.cpp)
+    src/bus.cpp
+    src/netlink.cpp
+    src/led_strip.cpp)
 add_library(cogitor::port_host ALIAS cogitor_port_host)
 target_include_directories(cogitor_port_host PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)

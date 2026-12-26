@@ -1,0 +1,582 @@
+#include "cogitor/garland/led_strip_service.hpp"
+
+#include <cstdint>
+#include <cstring>
+#include <span>
+
+#include "cogitor/core/json.hpp"
+#include "cogitor/garland/config.hpp"
+
+namespace cogitor::garland {
+
+namespace {
+
+bool is_ws(char c) noexcept
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+std::string_view trim_ws(std::string_view s) noexcept
+{
+    while (!s.empty() && is_ws(s.front())) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && is_ws(s.back())) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+bool parse_number_int(std::string_view raw, int& out) noexcept
+{
+    raw = trim_ws(raw);
+    if (raw.empty()) {
+        return false;
+    }
+    size_t i = 0;
+    bool neg = false;
+    if (raw[i] == '-') {
+        neg = true;
+        ++i;
+    }
+    if (i >= raw.size()) {
+        return false;
+    }
+    double value = 0.0;
+    bool digits = false;
+    while (i < raw.size() && raw[i] >= '0' && raw[i] <= '9') {
+        value = value * 10.0 + static_cast<double>(raw[i] - '0');
+        digits = true;
+        ++i;
+    }
+    if (!digits) {
+        return false;
+    }
+    if (i < raw.size() && raw[i] == '.') {
+        ++i;
+        double scale = 0.1;
+        while (i < raw.size() && raw[i] >= '0' && raw[i] <= '9') {
+            value += static_cast<double>(raw[i] - '0') * scale;
+            scale *= 0.1;
+            ++i;
+        }
+    }
+    int exp = 0;
+    if (i < raw.size() && (raw[i] == 'e' || raw[i] == 'E')) {
+        ++i;
+        bool exp_neg = false;
+        if (i < raw.size() && (raw[i] == '+' || raw[i] == '-')) {
+            exp_neg = raw[i] == '-';
+            ++i;
+        }
+        bool exp_digits = false;
+        while (i < raw.size() && raw[i] >= '0' && raw[i] <= '9') {
+            if (exp < 100000) {
+                exp = exp * 10 + static_cast<int>(raw[i] - '0');
+            }
+            exp_digits = true;
+            ++i;
+        }
+        if (!exp_digits) {
+            return false;
+        }
+        if (exp_neg) {
+            exp = -exp;
+        }
+    }
+    if (i != raw.size()) {
+        return false;
+    }
+    if (exp > 0) {
+        for (int k = 0; k < exp && k < 400; ++k) {
+            value *= 10.0;
+        }
+    } else if (exp < 0) {
+        for (int k = 0; k < -exp && k < 400; ++k) {
+            value *= 0.1;
+        }
+    }
+    if (neg) {
+        value = -value;
+    }
+    if (value >= 2147483647.0) {
+        out = 2147483647;
+    } else if (value <= -2147483648.0) {
+        out = static_cast<int>(-2147483647 - 1);
+    } else {
+        out = static_cast<int>(value);
+    }
+    return true;
+}
+
+bool get_required_int(std::string_view params, std::string_view key, int& out) noexcept
+{
+    JsonReader reader(params);
+    std::string_view raw;
+    if (!reader.find(key, raw)) {
+        return false;
+    }
+    return parse_number_int(raw, out);
+}
+
+int get_optional_int(std::string_view params, std::string_view key, int fallback) noexcept
+{
+    int value = fallback;
+    return get_required_int(params, key, value) ? value : fallback;
+}
+
+bool get_optional_bool(std::string_view params, std::string_view key, bool fallback) noexcept
+{
+    JsonReader reader(params);
+    std::string_view raw;
+    if (!reader.find(key, raw)) {
+        return fallback;
+    }
+    bool value = fallback;
+    return JsonReader::as_bool(raw, value) ? value : fallback;
+}
+
+int clamp_byte(int v) noexcept
+{
+    if (v < 0) {
+        return 0;
+    }
+    if (v > 255) {
+        return 255;
+    }
+    return v;
+}
+
+} // namespace
+
+const char* LedStripService::manifest_json() noexcept
+{
+    return R"json({"kind":"builtin","title":"LED strips","abi":1,"description":"WS2812 attach/detach/set via RPC; owned by this applet","exports":["led_attach","led_detach","led_list","set_led"]})json";
+}
+
+LedStripService::LedStripService(hal::LedStrip& hw, iot::Session& session,
+                                 const LedStripServiceOptions& opts) noexcept
+    : hw_(hw), session_(session), opts_(opts)
+{
+    for (auto& entry : entries_) {
+        entry.gpio = -1;
+    }
+    for (auto& pixel : frame_) {
+        pixel = LedPixel{};
+    }
+}
+
+LedStripService::~LedStripService()
+{
+    stop();
+}
+
+bool LedStripService::init() noexcept
+{
+    initialized_ = true;
+    return true;
+}
+
+bool LedStripService::register_rpcs() noexcept
+{
+    if (!rpc_attach_done_) {
+        if (session_.register_rpc(
+                "led_attach", bind<&LedStripService::rpc_attach>(this)) != Status::Ok) {
+            return false;
+        }
+        rpc_attach_done_ = true;
+    }
+    if (!rpc_detach_done_) {
+        if (session_.register_rpc(
+                "led_detach", bind<&LedStripService::rpc_detach>(this)) != Status::Ok) {
+            return false;
+        }
+        rpc_detach_done_ = true;
+    }
+    if (!rpc_list_done_) {
+        if (session_.register_rpc(
+                "led_list", bind<&LedStripService::rpc_list>(this)) != Status::Ok) {
+            return false;
+        }
+        rpc_list_done_ = true;
+    }
+    if (!rpc_set_led_done_) {
+        if (session_.register_rpc(
+                "set_led", bind<&LedStripService::rpc_set_led>(this)) != Status::Ok) {
+            return false;
+        }
+        rpc_set_led_done_ = true;
+    }
+    return true;
+}
+
+bool LedStripService::start() noexcept
+{
+    if (started_) {
+        return true;
+    }
+    if (!initialized_ && !init()) {
+        return false;
+    }
+    if (!register_rpcs()) {
+        return false;
+    }
+    started_ = true;
+    return true;
+}
+
+void LedStripService::stop() noexcept
+{
+    detach_all();
+    started_ = false;
+}
+
+bool LedStripService::healthy() const noexcept
+{
+    return started_;
+}
+
+LedStripService::Entry* LedStripService::find(int gpio) noexcept
+{
+    if (gpio < 0) {
+        return nullptr;
+    }
+    for (auto& entry : entries_) {
+        if (entry.gpio == gpio) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+const LedStripService::Entry* LedStripService::find(int gpio) const noexcept
+{
+    if (gpio < 0) {
+        return nullptr;
+    }
+    for (const auto& entry : entries_) {
+        if (entry.gpio == gpio) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+LedStripService::Entry* LedStripService::alloc_slot() noexcept
+{
+    for (auto& entry : entries_) {
+        if (entry.gpio < 0) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+void LedStripService::destroy_strip(Entry& entry) noexcept
+{
+    if (entry.gpio >= 0) {
+        for (size_t i = 0; i < entry.count; ++i) {
+            frame_[i] = LedPixel{};
+        }
+        (void)hw_.show(entry.gpio,
+                       std::span<const LedPixel>(frame_, entry.count));
+        hw_.detach(entry.gpio);
+    }
+    entry.gpio = -1;
+    entry.count = 0;
+    entry.brightness = 0;
+}
+
+bool LedStripService::refresh_entry(Entry& entry) noexcept
+{
+    const uint32_t bri = entry.brightness;
+    for (size_t i = 0; i < entry.count; ++i) {
+        frame_[i].r = static_cast<uint8_t>((entry.pixels[i].r * bri) / 255u);
+        frame_[i].g = static_cast<uint8_t>((entry.pixels[i].g * bri) / 255u);
+        frame_[i].b = static_cast<uint8_t>((entry.pixels[i].b * bri) / 255u);
+    }
+    return hw_.show(entry.gpio,
+                    std::span<const LedPixel>(frame_, entry.count)) ==
+           Status::Ok;
+}
+
+Status LedStripService::show_pixels(int gpio,
+                                    std::span<const LedPixel> pixels) noexcept
+{
+    return hw_.show(gpio, pixels);
+}
+
+Status LedStripService::attach(int gpio, uint16_t count, uint8_t brightness) noexcept
+{
+    if (gpio < 0 || count < 1 || count > kMaxPixels) {
+        return Status::InvalidArg;
+    }
+    if (brightness == 0) {
+        brightness = opts_.default_brightness;
+    }
+    if (Entry* existing = find(gpio); existing != nullptr) {
+        destroy_strip(*existing);
+    }
+    Entry* slot = alloc_slot();
+    if (slot == nullptr) {
+        return Status::NoMem;
+    }
+    const Status st = hw_.attach(gpio, count);
+    if (st != Status::Ok) {
+        return st;
+    }
+    slot->gpio = gpio;
+    slot->count = count;
+    slot->brightness = brightness;
+    for (size_t i = 0; i < count; ++i) {
+        slot->pixels[i] = LedPixel{};
+    }
+    for (size_t i = 0; i < count; ++i) {
+        frame_[i] = LedPixel{};
+    }
+    (void)hw_.show(gpio, std::span<const LedPixel>(frame_, count));
+    return Status::Ok;
+}
+
+bool LedStripService::detach(int gpio) noexcept
+{
+    Entry* entry = find(gpio);
+    if (entry == nullptr) {
+        return false;
+    }
+    destroy_strip(*entry);
+    return true;
+}
+
+void LedStripService::detach_all() noexcept
+{
+    for (auto& entry : entries_) {
+        if (entry.gpio >= 0) {
+            destroy_strip(entry);
+        }
+    }
+}
+
+bool LedStripService::attached(int gpio) const noexcept
+{
+    return find(gpio) != nullptr;
+}
+
+uint16_t LedStripService::led_count(int gpio) const noexcept
+{
+    const Entry* entry = find(gpio);
+    return entry != nullptr ? entry->count : 0u;
+}
+
+uint8_t LedStripService::brightness(int gpio) const noexcept
+{
+    const Entry* entry = find(gpio);
+    return entry != nullptr ? entry->brightness : 0u;
+}
+
+uint8_t LedStripService::strip_count() const noexcept
+{
+    uint8_t n = 0;
+    for (const auto& entry : entries_) {
+        if (entry.gpio >= 0) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+uint8_t LedStripService::list(LedStripInfo* out, uint8_t max) const noexcept
+{
+    if (out == nullptr || max == 0) {
+        return 0;
+    }
+    uint8_t n = 0;
+    for (const auto& entry : entries_) {
+        if (entry.gpio < 0) {
+            continue;
+        }
+        if (n >= max) {
+            break;
+        }
+        out[n++] = LedStripInfo{entry.gpio, entry.count, entry.brightness};
+    }
+    return n;
+}
+
+bool LedStripService::set_brightness(int gpio, uint8_t brightness) noexcept
+{
+    Entry* entry = find(gpio);
+    if (entry == nullptr) {
+        return false;
+    }
+    entry->brightness = brightness;
+    return refresh_entry(*entry);
+}
+
+bool LedStripService::set_pixel(int gpio, uint16_t index, uint8_t r, uint8_t g,
+                                uint8_t b) noexcept
+{
+    Entry* entry = find(gpio);
+    if (entry == nullptr || index >= entry->count) {
+        return false;
+    }
+    entry->pixels[index] = LedPixel{r, g, b};
+    return true;
+}
+
+bool LedStripService::set_range(int gpio, uint16_t offset, uint16_t length,
+                                uint8_t r, uint8_t g, uint8_t b) noexcept
+{
+    if (length == 0) {
+        return false;
+    }
+    Entry* entry = find(gpio);
+    if (entry == nullptr ||
+        static_cast<uint32_t>(offset) + static_cast<uint32_t>(length) > entry->count) {
+        return false;
+    }
+    for (uint16_t i = 0; i < length; ++i) {
+        entry->pixels[static_cast<size_t>(offset + i)] = LedPixel{r, g, b};
+    }
+    return refresh_entry(*entry);
+}
+
+bool LedStripService::fill(int gpio, uint8_t r, uint8_t g, uint8_t b) noexcept
+{
+    Entry* entry = find(gpio);
+    if (entry == nullptr) {
+        return false;
+    }
+    for (size_t i = 0; i < entry->count; ++i) {
+        entry->pixels[i] = LedPixel{r, g, b};
+    }
+    return refresh_entry(*entry);
+}
+
+bool LedStripService::clear(int gpio) noexcept
+{
+    return fill(gpio, 0, 0, 0);
+}
+
+bool LedStripService::refresh(int gpio) noexcept
+{
+    Entry* entry = find(gpio);
+    if (entry == nullptr) {
+        return false;
+    }
+    return refresh_entry(*entry);
+}
+
+int LedStripService::rpc_attach(std::string_view params, JsonWriter& resp) noexcept
+{
+    if (!started_) {
+        return 503;
+    }
+    int gpio = 0;
+    int count = 0;
+    if (!get_required_int(params, "gpio", gpio) ||
+        !get_required_int(params, "count", count)) {
+        return 400;
+    }
+    if (gpio < 0 || count < 1 || count > kMaxStripLength ||
+        static_cast<size_t>(count) > kMaxPixels) {
+        return 400;
+    }
+    const int bri = clamp_byte(get_optional_int(params, "brightness", 0));
+    if (attach(gpio, static_cast<uint16_t>(count), static_cast<uint8_t>(bri)) !=
+        Status::Ok) {
+        return 500;
+    }
+    (void)resp.begin_object();
+    (void)resp.key("gpio");
+    (void)resp.i64(gpio);
+    (void)resp.key("count");
+    (void)resp.i64(count);
+    (void)resp.key("brightness");
+    (void)resp.i64(brightness(gpio));
+    (void)resp.end_object();
+    return 0;
+}
+
+int LedStripService::rpc_detach(std::string_view params, JsonWriter& resp) noexcept
+{
+    if (!started_) {
+        return 503;
+    }
+    int gpio = 0;
+    if (!get_required_int(params, "gpio", gpio)) {
+        return 400;
+    }
+    if (!detach(gpio)) {
+        return 404;
+    }
+    (void)resp.begin_object();
+    (void)resp.key("gpio");
+    (void)resp.i64(gpio);
+    (void)resp.end_object();
+    return 0;
+}
+
+int LedStripService::rpc_list(std::string_view, JsonWriter& resp) noexcept
+{
+    if (!started_) {
+        return 503;
+    }
+    LedStripInfo infos[8] = {};
+    const uint8_t n = list(infos, 8);
+    (void)resp.begin_object();
+    (void)resp.key("strips");
+    (void)resp.begin_array();
+    for (uint8_t i = 0; i < n; ++i) {
+        (void)resp.begin_object();
+        (void)resp.key("gpio");
+        (void)resp.i64(infos[i].gpio);
+        (void)resp.key("count");
+        (void)resp.i64(infos[i].count);
+        (void)resp.key("brightness");
+        (void)resp.i64(infos[i].brightness);
+        (void)resp.end_object();
+    }
+    (void)resp.end_array();
+    (void)resp.end_object();
+    return 0;
+}
+
+int LedStripService::rpc_set_led(std::string_view params, JsonWriter& resp) noexcept
+{
+    (void)resp;
+    if (!started_) {
+        return 503;
+    }
+    int gpio = 0;
+    int offset = 0;
+    int length = 0;
+    if (!get_required_int(params, "gpio", gpio) ||
+        !get_required_int(params, "offset", offset) ||
+        !get_required_int(params, "length", length)) {
+        return 400;
+    }
+    if (!attached(gpio)) {
+        return 404;
+    }
+    if (offset < 0 || length < 1 ||
+        static_cast<uint32_t>(offset) + static_cast<uint32_t>(length) >
+            led_count(gpio)) {
+        return 400;
+    }
+    const bool on = get_optional_bool(params, "on", true);
+    int r = clamp_byte(get_optional_int(params, "r", 255));
+    int g = clamp_byte(get_optional_int(params, "g", 255));
+    int b = clamp_byte(get_optional_int(params, "b", 255));
+    if (!on) {
+        r = 0;
+        g = 0;
+        b = 0;
+    }
+    (void)set_range(gpio, static_cast<uint16_t>(offset),
+                    static_cast<uint16_t>(length), static_cast<uint8_t>(r),
+                    static_cast<uint8_t>(g), static_cast<uint8_t>(b));
+    return 0;
+}
+
+} // namespace cogitor::garland

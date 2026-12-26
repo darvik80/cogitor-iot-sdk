@@ -1,0 +1,442 @@
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "cogitor/core/json.hpp"
+#include "cogitor/extensions/extension_service.hpp"
+#include "cogitor/hal/storage.hpp"
+#include "cogitor/iot/session.hpp"
+#include "harness.hpp"
+
+namespace tests {
+
+namespace {
+
+using namespace cogitor;
+
+struct FakeTransport final : iot::Transport {
+    const char* name() const noexcept override { return "fake"; }
+
+    struct Sent {
+        iot::Channel ch = iot::Channel::Telemetry;
+        std::string json;
+    };
+    bool connected_ = false;
+    std::vector<Sent> sent;
+
+    Status start() override
+    {
+        if (!connected_) {
+            connected_ = true;
+            if (on_connected) {
+                on_connected();
+            }
+        }
+        return Status::Ok;
+    }
+
+    void stop() noexcept override
+    {
+        if (connected_) {
+            connected_ = false;
+            if (on_disconnected) {
+                on_disconnected();
+            }
+        }
+    }
+
+    bool connected() const noexcept override { return connected_; }
+
+    Status send(iot::Channel ch, std::string_view json, iot::QoS, bool) override
+    {
+        if (!connected_) {
+            return Status::Closed;
+        }
+        sent.push_back(Sent{ch, std::string(json)});
+        return Status::Ok;
+    }
+
+    void emit_rpc(std::string_view json)
+    {
+        if (on_message) {
+            on_message(iot::Channel::RpcRequest, json);
+        }
+    }
+};
+
+struct TestStorage final : hal::Storage {
+    Result<size_t> get(std::string_view, std::span<uint8_t>) override
+    {
+        return Status::NotFound;
+    }
+    Status set(std::string_view, std::span<const uint8_t>) override
+    {
+        return Status::Ok;
+    }
+    Status erase(std::string_view) override { return Status::Ok; }
+    Status commit() override { return Status::Ok; }
+};
+
+struct ExtensionModel {
+    bool running = true;
+    std::string config = R"({"effect":"off","brightness":32})";
+    int start_calls = 0;
+    int stop_calls = 0;
+    bool start_ok = true;
+    bool stop_ok = true;
+    Status set_status = Status::Ok;
+};
+
+const char* manifest_cb(void*) noexcept
+{
+    return R"({"kind":"builtin","title":"Demo","properties":[{"key":"effect","type":"enum","values":["off","blink"],"default":"off"}]})";
+}
+
+bool write_config_cb(void* ctx, JsonWriter& w) noexcept
+{
+    const auto* m = static_cast<const ExtensionModel*>(ctx);
+    return w.raw(m->config);
+}
+
+Status set_config_cb(void* ctx, std::string_view json) noexcept
+{
+    auto* m = static_cast<ExtensionModel*>(ctx);
+    if (m->set_status != Status::Ok) {
+        return m->set_status;
+    }
+    if (json.empty() || json.front() != '{') {
+        return Status::ParseError;
+    }
+    m->config = std::string(json);
+    return Status::Ok;
+}
+
+bool start_cb(void* ctx) noexcept
+{
+    auto* m = static_cast<ExtensionModel*>(ctx);
+    ++m->start_calls;
+    if (!m->start_ok) {
+        return false;
+    }
+    m->running = true;
+    return true;
+}
+
+bool stop_cb(void* ctx) noexcept
+{
+    auto* m = static_cast<ExtensionModel*>(ctx);
+    ++m->stop_calls;
+    if (!m->stop_ok) {
+        return false;
+    }
+    m->running = false;
+    return true;
+}
+
+bool running_cb(void* ctx) noexcept
+{
+    return static_cast<const ExtensionModel*>(ctx)->running;
+}
+
+extensions::ExtensionDef make_def(ExtensionModel& model, const char* name,
+                                  const char* depends_on = nullptr)
+{
+    extensions::ExtensionDef d{};
+    d.name = name;
+    d.version = "1.2.3";
+    d.depends_on = depends_on;
+    d.ram = 1234;
+    d.ops.ctx = &model;
+    d.ops.manifest_json = &manifest_cb;
+    d.ops.write_config = &write_config_cb;
+    d.ops.set_config = &set_config_cb;
+    d.ops.start = &start_cb;
+    d.ops.stop = &stop_cb;
+    d.ops.running = &running_cb;
+    return d;
+}
+
+struct RpcResult {
+    std::string raw;
+    int code = -7777;
+    std::string data;
+};
+
+int response_code(std::string_view json)
+{
+    JsonReader rd(json);
+    std::string_view raw;
+    int64_t value = 0;
+    if (!rd.find("code", raw) || !JsonReader::as_i64(raw, value)) {
+        return -7777;
+    }
+    return static_cast<int>(value);
+}
+
+std::string response_data(std::string_view json)
+{
+    JsonReader rd(json);
+    std::string_view raw;
+    if (!rd.find("data", raw)) {
+        return {};
+    }
+    return std::string(raw);
+}
+
+RpcResult call(FakeTransport& tr, std::string_view id, std::string_view params)
+{
+    std::string req = "{\"id\":\"";
+    req.append(id);
+    req += "\",\"method\":\"extension\",\"params\":";
+    req.append(params);
+    req += "}";
+    const size_t before = tr.sent.size();
+    tr.emit_rpc(req);
+    RpcResult r{};
+    if (tr.sent.size() != before + 1u) {
+        ++test::g_checks;
+        test::fail(__FILE__, __LINE__, "rpc response count");
+        return r;
+    }
+    const FakeTransport::Sent& s = tr.sent.back();
+    ++test::g_checks;
+    if (s.ch != iot::Channel::RpcResponse) {
+        test::fail(__FILE__, __LINE__, "rpc response channel");
+    }
+    r.raw = s.json;
+    r.code = response_code(r.raw);
+    r.data = response_data(r.raw);
+    return r;
+}
+
+bool contains(std::string_view hay, std::string_view needle)
+{
+    return hay.find(needle) != std::string_view::npos;
+}
+
+void test_registration()
+{
+    FakeTransport tr;
+    TestStorage storage;
+    iot::DeviceConfig cfg{};
+    cfg.host = "broker.test";
+    cfg.port = 1883;
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "token";
+    iot::Session session(tr, cfg, storage);
+
+    ExtensionModel model;
+    ExtensionModel led_model;
+    extensions::ExtensionService ext(session);
+
+    extensions::ExtensionDef bad{};
+    bad.name = "Bad Name";
+    CHECK(ext.add(bad) == Status::InvalidArg);
+    bad.name = "";
+    CHECK(ext.add(bad) == Status::InvalidArg);
+    bad.name = "this-name-is-way-too-long";
+    CHECK(ext.add(bad) == Status::InvalidArg);
+
+    CHECK(ext.add(make_def(model, "garland", "led")) == Status::Ok);
+    CHECK(ext.add(make_def(led_model, "led")) == Status::Ok);
+    CHECK(ext.add(make_def(model, "garland")) == Status::AlreadyExists);
+    CHECK_EQ_INT(ext.count(), 2);
+
+    static const char* const extra_names[] = {"x2", "x3", "x4", "x5", "x6", "x7"};
+    ExtensionModel extra_model;
+    for (const char* extra : extra_names) {
+        CHECK(ext.add(make_def(extra_model, extra)) == Status::Ok);
+    }
+    CHECK(ext.add(make_def(model, "overflow")) == Status::NoMem);
+    CHECK(ext.start());
+}
+
+void test_rpc_and_reporting()
+{
+    FakeTransport tr;
+    TestStorage storage;
+    iot::DeviceConfig cfg{};
+    cfg.host = "broker.test";
+    cfg.port = 1883;
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "token";
+    iot::Session session(tr, cfg, storage);
+
+    ExtensionModel garland_model;
+    ExtensionModel led_model;
+    extensions::ExtensionService ext(session);
+
+    CHECK(ext.add(make_def(garland_model, "garland", "led")) == Status::Ok);
+    CHECK(ext.add(make_def(led_model, "led")) == Status::Ok);
+    CHECK(ext.start());
+    CHECK(ext.start());
+    ext.on_online();  // offline: no report
+    CHECK_EQ_INT(tr.sent.size(), 0);
+    CHECK(session.start() == Status::Ok);
+    CHECK(session.online());
+
+    // list
+    RpcResult r = call(tr, "1", R"({"action":"list"})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(contains(r.data, R"("extensions":[)"));
+    CHECK(contains(r.data, R"("name":"garland","kind":"builtin","role":"normal","state":"running","ram":1234,"refs":0,"version":"1.2.3","dependsOn":"led")"));
+    CHECK(contains(r.data, R"("name":"led","kind":"builtin","role":"normal","state":"running","ram":1234,"refs":1,"version":"1.2.3")"));
+
+    // info
+    r = call(tr, "2", R"({"action":"info","name":"garland"})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(contains(r.data, R"("name":"garland")"));
+    CHECK(contains(r.data, R"("dependsOn":"led")"));
+    CHECK(contains(r.data, R"("manifest":{"kind":"builtin","title":"Demo")"));
+    CHECK(contains(r.data, R"("config":{"effect":"off","brightness":32})"));
+    CHECK(contains(r.data, R"("state":"running")"));
+
+    // config-get
+    r = call(tr, "3", R"({"action":"config-get","name":"garland"})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(r.data == R"({"effect":"off","brightness":32})");
+
+    // config-set with nested object
+    r = call(tr, "4", R"({"action":"config-set","name":"garland","config":{"effect":"blink","strips":[{"gpio":16,"length":8}]}})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(garland_model.config == R"({"effect":"blink","strips":[{"gpio":16,"length":8}]})");
+    r = call(tr, "5", R"({"action":"config-get","name":"garland"})");
+    CHECK(r.data == R"({"effect":"blink","strips":[{"gpio":16,"length":8}]})");
+
+    // config validation/errors
+    garland_model.set_status = Status::ParseError;
+    r = call(tr, "6", R"({"action":"config-set","name":"garland","config":{"effect":"x"}})");
+    CHECK_EQ_INT(r.code, 400);
+    garland_model.set_status = Status::Ok;
+    r = call(tr, "7", R"({"action":"config-set","name":"garland"})");
+    CHECK_EQ_INT(r.code, 400);
+    r = call(tr, "8", R"({"action":"config-set","name":"garland","config":null})");
+    CHECK_EQ_INT(r.code, 400);
+    r = call(tr, "9", R"({"action":"config-get","name":"missing"})");
+    CHECK_EQ_INT(r.code, 404);
+    r = call(tr, "10", R"({"action":"bogus","name":"garland"})");
+    CHECK_EQ_INT(r.code, 404);
+    r = call(tr, "11", R"({"action":"start"})");
+    CHECK_EQ_INT(r.code, 400);
+    r = call(tr, "12", R"({"action":"config-set","name":"garland","config":{"x":"})");
+    CHECK_EQ_INT(r.code, 400);
+
+    // start/stop/restart lifecycle
+    CHECK(led_model.running);
+    r = call(tr, "13", R"({"action":"stop","name":"led"})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(!led_model.running);
+    CHECK_EQ_INT(led_model.stop_calls, 1);
+    r = call(tr, "14", R"({"action":"info","name":"led"})");
+    CHECK(contains(r.data, R"("state":"stopped")"));
+    r = call(tr, "15", R"({"action":"start","name":"led"})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(led_model.running);
+    CHECK_EQ_INT(led_model.start_calls, 1);
+    r = call(tr, "16", R"({"action":"restart","name":"led"})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK_EQ_INT(led_model.stop_calls, 2);
+    CHECK_EQ_INT(led_model.start_calls, 2);
+    led_model.stop_ok = false;
+    r = call(tr, "17", R"({"action":"stop","name":"led"})");
+    CHECK_EQ_INT(r.code, 500);
+    led_model.stop_ok = true;
+    led_model.start_ok = false;
+    led_model.running = false;
+    r = call(tr, "18", R"({"action":"start","name":"led"})");
+    CHECK_EQ_INT(r.code, 500);
+    led_model.start_ok = true;
+
+    // transport.set and status
+    r = call(tr, "19", R"({"action":"transport.set","transport":"mqtt"})");
+    CHECK_EQ_INT(r.code, 400);  // no active transport configured
+    r = call(tr, "20", R"({"action":"status"})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(contains(r.data, R"({"apps":{"garland":"running","led":"stopped"}})"));
+
+    // Attribute report produced on connect
+    const char* available[] = {"mqtt", "coap", nullptr};
+    extensions::ExtensionServiceOptions opts{};
+    opts.active_transport = "mqtt";
+    opts.available_transports = available;
+    garland_model.running = false;
+    {
+        FakeTransport tr2;
+        iot::Session session2(tr2, cfg, storage);
+        extensions::ExtensionService ext2(session2, opts);
+        CHECK(ext2.add(make_def(garland_model, "garland", "led")) == Status::Ok);
+        CHECK(ext2.start());
+        CHECK(session2.start() == Status::Ok);
+        CHECK(session2.online());
+        CHECK(ext2.report_attributes());
+        FakeTransport::Sent report{};
+        for (const auto& s : tr2.sent) {
+            if (s.ch == iot::Channel::AttrReport) {
+                report = s;
+            }
+        }
+        CHECK(!report.json.empty());
+        CHECK(contains(report.json, R"("features":["extensions","rpc"])"));
+        CHECK(contains(report.json, R"("transport":{"active":"mqtt","available":["mqtt","coap"]})"));
+        CHECK(contains(report.json, R"("apps":{"garland":{"kind":"builtin","state":"stopped","version":"1.2.3","ram":1234}})"));
+        ext2.on_online();
+        CHECK(!tr2.sent.empty());
+        CHECK(tr2.sent.back().ch == iot::Channel::AttrReport);
+        CHECK(contains(tr2.sent.back().json, R"("apps":{)"));
+    }
+}
+
+void test_extension_failures()
+{
+    FakeTransport tr;
+    TestStorage storage;
+    iot::DeviceConfig cfg{};
+    cfg.host = "broker.test";
+    cfg.port = 1883;
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "token";
+    iot::Session session(tr, cfg, storage);
+    ExtensionModel model;
+    extensions::ExtensionService ext(session);
+    CHECK(ext.add(make_def(model, "demo")) == Status::Ok);
+    CHECK(ext.start());
+    CHECK(session.start() == Status::Ok);
+
+    // Oversize config is rejected before reaching the callback.
+    std::string big = R"({"a":")";
+    big.append(extensions::ExtensionService::kMaxConfigBytes + 1, 'x');
+    big += R"("})";
+    std::string params = R"({"action":"config-set","name":"demo","config":)";
+    params += big;
+    params += "}";
+    RpcResult r = call(tr, "1", params);
+    CHECK_EQ_INT(r.code, 400);
+    CHECK(model.config == R"({"effect":"off","brightness":32})");
+
+    // Unsupported config callback.
+    ExtensionModel bare;
+    extensions::ExtensionDef no_cfg{};
+    no_cfg.name = "bare";
+    no_cfg.ops.running = &running_cb;
+    no_cfg.ops.ctx = &bare;
+    CHECK(ext.add(no_cfg) == Status::Ok);
+    r = call(tr, "2", R"({"action":"config-get","name":"bare"})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(r.data == "{}");
+}
+
+} // namespace
+
+void extensions()
+{
+    test_registration();
+    test_rpc_and_reporting();
+    test_extension_failures();
+}
+
+} // namespace tests

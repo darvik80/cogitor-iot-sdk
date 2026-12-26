@@ -1,6 +1,6 @@
 # Cogitor IoT SDK
 
-Встраиваемый C++20 SDK для устройств Cogitor IoT: единый протокол Cogitor IoT v1 поверх MQTT 5 и CoAP/DTLS-PSK, транспортно-независимая сессия, сервисный слой, управление моторами, файловые системы LittleFS/SPIFFS поверх flash и SD-карт, нативный HTTP/1.1 клиент и сервер, WebSocket/SSE и OTA-обновление как опциональные extra, порты host/Linux/STM32/ESP32 и интеграция с netbridge. Совместимые адаптеры AliCloud Alink и ThingsBoard подключаются опционально и не входят в ядро SDK.
+Встраиваемый C++20 SDK для устройств Cogitor IoT: единый протокол Cogitor IoT v1 поверх MQTT 5 и CoAP/DTLS-PSK, транспортно-независимая сессия, сервисный слой, управление моторами, файловые системы LittleFS/SPIFFS поверх flash и SD-карт, нативный HTTP/1.1 клиент и сервер, WebSocket/SSE, OTA-обновление, LED-гирлянда, SPI-дисплей и платформенный сервис расширений как опциональные extra, порты host/Linux/STM32/ESP32, интеграция с netbridge, ESP-IDF компоненты `cogitor-*` с полноценным `idf.py menuconfig` и нативная конфигурация CMake (`ccmake`/`cmake-gui`/пресеты) для host/Linux/STM32. Совместимые адаптеры AliCloud Alink и ThingsBoard подключаются опционально и не входят в ядро SDK.
 
 ```mermaid
 flowchart LR
@@ -12,6 +12,8 @@ flowchart LR
     SDK -.-> HTTP["Native HTTP/1.1 client/server<br/>опциональный extra"]
     SDK -.-> OTA["OTA: manifest · SHA-256 · updater<br/>опциональный extra"]
     SDK -.-> WS["WebSocket (RFC 6455) · SSE<br/>опциональный extra"]
+    SDK -.-> GARLAND["LED-гирлянда: WS2812 · эффекты · RPC<br/>опциональный extra"]
+    SDK -.-> DISPLAY["SPI-дисплей: GC9A01 · ST7789 · шрифт<br/>опциональный extra"]
     MQTT --> Platform["IoT-платформа Cogitor"]
     CoAP --> Platform
 ```
@@ -22,12 +24,18 @@ flowchart LR
 - **Совместимость с внешними платформами.** `adapter::alicloud::AlinkTransport` и `adapter::thingsboard::ThingsBoardTransport` переводят каналы сессии в родные топики Alink и ThingsBoard.
 - **Без динамической памяти в ядре.** Ёмкости буферов и таблиц задаются на этапе сборки, `Result<T>` не использует исключения.
 - **Кооперативная модель исполнения.** Один поток-владелец `core::Loop`; таймеры, события и RPC выполняются последовательно.
-- **Сервисный слой.** `app::ServiceManager` управляет жизненным циклом, `app::IotService` — подключением, backoff, NTP, логами и метриками, `app::MotorService` — моторами через RPC.
+- **Сервисный слой.** `app::ServiceManager` управляет жизненным циклом, `app::IotService` — подключением, backoff, NTP, логами и метриками сессии, `app::MetricsService` — метриками устройства, `app::MotorService` — моторами через RPC.
+- **Метрики устройства.** `hal::MetricsSource` добавляет поля в телеметрийный кадр `app::MetricsService` (`uptimeSeconds` плюс источники): `hal::esp32::HeapMetrics` (heap/PSRAM), `hal::esp32::WifiSta` (ассоциация, RSSI, канал, SSID, IP) и `app::NetbridgeMetrics` (готовность и скорость netlink, Wi-Fi моста, счётчики и heap моста).
 - **Моторы.** `DcMotor`, `StepperMotor`, `ServoMotor` с PID, ограничением ускорения/скорости, энкодерами и телеметрией.
 - **Файловые системы и блочные носители.** `hal::BlockDevice` абстрагирует flash и SD-карты; `fs::FileSystem` предоставляет единый API, `LittleFsVolume` и `SpiffsVolume` работают со статическими буферами, `SdCardBlockDevice` реализует SD-протокол поверх `hal::Sdio`. На ESP32 доступен `FlashBlockDevice` поверх раздела ESP-IDF, на host — детерминированный `MemoryBlockDevice`.
 - **Нативный HTTP/1.1 extra.** `http::Client` и `http::Server` работают поверх `hal::Stream`/`hal::TlsStream`, поддерживают keep-alive, потоковые тела, chunked и trailers, `Expect: 100-continue`, а также строгую проверку фрейминга запросов и ответов. Компонент независим от ядра приложения и подключается опцией `COGITOR_EXTRA_HTTP`.
 - **WebSocket/SSE extra.** `ws::Connection`, `ws::WebSocketClient` и `ws::WebSocketServer` реализуют RFC 6455 поверх `http::Client`/`http::Server` и `hal::Stream`: opening handshake, маскирование по роли, fragmentation, ping/pong, close handshake, UTF-8-проверку текста и фиксированную сборку сообщений. `sse::Parser`, `sse::Writer` и `sse::Client` работают с `text/event-stream`: BOM, CR/LF/CRLF, многострочные `data`, `id`, `retry`, chunked/Content-Length/close-delimited тела и повторные подключения. Extra подключается опцией `COGITOR_EXTRA_WS` (требует `COGITOR_EXTRA_HTTP=ON`).
 - **OTA-обновление extra.** `ota::Updater`, `ota::BlockDeviceTarget` и опциональный `ota::HttpDownloader` реализуют контракт Cogitor IoT OTA (`o/ver`, `o/q`, `o/p`, `o/upd`, `o/can`): строгий разбор манифеста и URL, потоковую запись образа в `hal::BlockDevice`, проверку SHA-256 до `finish()`, прогресс и отмену при фиксированных буферах. Движок не зависит от HTTP; загрузчик добавляется при `COGITOR_EXTRA_HTTP=ON`, а весь extra подключается опцией `COGITOR_EXTRA_OTA`.
+- **LED-гирлянда extra.** `hal::LedStrip` абстрагирует адресные WS2812-ленты (на ESP32 — RMT TX), `garland::LedStripService` управляет несколькими лентами через RPC (`led_attach`, `led_detach`, `led_list`, `set_led`), а `garland::GarlandService` хранит JSON-конфигурацию в `hal::Storage`, планирует кадры на `Loop`, поддерживает 19 эффектов, окна тишины/активности, автоматическую смену и RPC `garland.get`/`garland.set`. Extra подключается опцией `COGITOR_EXTRA_GARLAND` (включается также в `examples/cogitor-iot-garland`).
+- **Платформенные расширения (applets).** `extensions::ExtensionService` публикует список приложений устройства в атрибутах (`features: ["extensions","rpc"]`, `transport`, `apps`) и обслуживает RPC `extension` (`list`, `info`, `config-get`, `config-set`, `start`, `stop`, `restart`, `transport.set`, `status`). Манифест описывает поля конфигурации для UI платформы, а `set_config` сохраняет изменения в `hal::Storage`. Extra подключается опцией `COGITOR_EXTRA_EXTENSIONS`.
+- **SPI-дисплей extra.** `display::Lcd` — драйвер RGB565-панелей GC9A01 и ST7789 поверх `hal::Spi`/`hal::Gpio`: инициализация контроллера, окна и отсечение, заливка, битмапы, пиксели, текст шрифтом 8×8, пакетная передача через фиксированный буфер, RGB565 и дизеринг Байера. `display::esp32::Esp32Lcd` — обёртка платы ESP32 с пинами и контроллером из Kconfig/menuconfig. Extra подключается опцией `COGITOR_EXTRA_DISPLAY`.
+- **Нативная конфигурация сборки.** Для ESP-IDF SDK поставляется набор компонентов `ports/esp32/components/cogitor-*`; новый ESP-IDF-проект подключает каталог `ports/esp32/components` через `EXTRA_COMPONENT_DIRS` и объявляет нужные `cogitor-*` в `REQUIRES`, а параметры настраивает штатным `idf.py menuconfig` (меню `Cogitor IoT SDK` из `Kconfig.projbuild`). Для host/Linux/STM32 используется тот же набор `COGITOR_*` как обычные CMake-опции: интерактивно через `ccmake`/`cmake-gui` или пресетами `CMakePresets.json`; Python-обёртки не требуется.
+- **Прошивка ESP32 с Secure Boot / Flash Encryption.** Для уже переведённой в Secure Boot v2 + Flash Encryption платы ESP32-S3 предусмотрены опциональный профиль `sdkconfig.defaults.secure` с совместимой таблицей разделов `partitions_secure.csv` и переносимый `tools/cogitor_flash_secure.py`: проверка ключа по digest, подпись RSA-PSS, верификация и запись приложения в OTA-раздел с `--no-stub --encrypt`. Обычные платы продолжают собираться и прошиваться штатным `idf.py flash`.
 - **Порты и интеграции.** Детерминированный host-порт для тестов, Linux-порт, STM32 (CMSIS, FreeRTOS, lwIP), ESP-IDF компонент и netbridge для сетевого канала STM32/ESP32.
 
 ## Быстрый старт
@@ -59,9 +67,76 @@ ctest --test-dir build/host --output-on-failure
 
 На Linux (Debian/Ubuntu/Raspberry Pi OS) порт Linux добавляется автоматически при `CMAKE_SYSTEM_NAME=Linux`; исполняемый файл тестов — `cogitor_tests_linux`.
 
+Нативный выбор компонентов и параметров сборки без Python-скриптов:
+
+```bash
+# Пресеты: host (тесты), host-garland (тесты + гирлянда и дисплей), stm32-h743 / stm32-f407
+cmake --list-presets
+cmake --preset host
+cmake --build --preset host
+ctest --preset host
+
+# Интерактивное меню в терминале (или cmake-gui -S . -B build/host)
+ccmake -S . -B build/host
+```
+
+`CMakePresets.json` задаёт готовые конфигурации для Windows/MinGW: `host`, `host-garland` и кросс-сборку `stm32-h743`/`stm32-f407` (для STM32 перед конфигурацией задайте `COGITOR_STM32_CMSIS_INCLUDE_DIRS`; при необходимости `COGITOR_STM32_FREERTOS`, `COGITOR_STM32_LWIP_SOCKETS`, `COGITOR_MBEDTLS_*`). На Linux порт `ports/linux` подключается автоматически при `CMAKE_SYSTEM_NAME=Linux`; там используйте `ccmake`/`cmake-gui` или явный генератор, например `cmake -S . -B build/host -G Ninja`.
+
+### ESP-IDF: компоненты `cogitor-*`
+
+SDK поставляется как набор ESP-IDF-компонентов в `ports/esp32/components/`: `cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`. Новый проект создаётся штатным образом (`idf.py create-project ...`), затем в его `CMakeLists.txt` добавляется каталог компонентов SDK:
+
+```cmake
+set(COGITOR_SDK_DIR "<путь-к-cogitor-iot-sdk>" CACHE PATH "Cogitor IoT SDK root")
+set(EXTRA_COMPONENT_DIRS "${COGITOR_SDK_DIR}/ports/esp32/components")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(my_device)
+```
+
+В `main/CMakeLists.txt` проект перечисляет нужные компоненты в `REQUIRES` (например, `cogitor-core cogitor-iot cogitor-app cogitor-esp32`), а в `main/` может положить собственный `Kconfig.projbuild` с параметрами прошивки. Подключение к сети тоже берёт на себя порт: `hal::esp32::WifiSta` поднимает STA-интерфейс (`esp_netif`, event loop, авто-переподключение), а `hal::wait_link(link, timeout_ms)` ждёт получение IP — приложению не нужно работать с `esp_wifi` напрямую. Выбор extra, подсистем и буферов выполняется в `idf.py menuconfig` в меню `Cogitor IoT SDK` (`Extras and filesystems`, `Memory and buffers`, `LED strip and garland`, `SPI LCD display`); для гирлянды включите `CONFIG_COGITOR_EXTRA_GARLAND` и `CONFIG_COGITOR_EXTRA_EXTENSIONS`. Готовый пример такого проекта — [`examples/cogitor-iot-garland`](examples/cogitor-iot-garland/README.md): подключение к IoT-платформе через MQTT/TLS и управление мигающими лентами (GPIO16 × 8 и GPIO17 × 8) из платформы через RPC `extension`.
+
+### ESP32-S3 с Secure Boot / Flash Encryption
+
+Secure Boot не обязателен для SDK: обычная плата собирается с `sdkconfig.defaults` и прошивается через `idf.py flash`. Если плата уже переведена в Secure Boot v2 + Flash Encryption и работает в Secure Download Mode, обычный `idf.py flash` не подходит — нужен подписанный образ и запись с `--encrypt`. Готовый профиль сборки и таблица разделов лежат в `examples/netbridge/esp32/sdkconfig.defaults.secure` и `examples/netbridge/esp32/partitions_secure.csv` (16 МБ flash, разделы `ota_0`/`ota_1` со смещением `0x20000`, таблица разделов на `0x10000`).
+
+Сборка приложения под ESP32-S3 с этим профилем:
+
+```bash
+cd examples/netbridge/esp32
+idf.py -B ../../../build/esp32-secure \
+  -D COGITOR_NETBRIDGE_DIR=<путь-к-netbridge> \
+  -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.secure" \
+  set-target esp32s3
+idf.py -B ../../../build/esp32-secure build
+cd ../../..
+```
+
+Профиль включает `CONFIG_SECURE_BOOT` и `CONFIG_SECURE_FLASH_ENC_ENABLED`, но не хранит ключи и не подписывает образ автоматически: сборка выдаёт обычный `unsigned` app, а подпись и прошивка выполняются отдельным инструментом:
+
+```bash
+python tools/cogitor_flash_secure.py \
+  --app build/esp32-secure/cogitor_netbridge_esp32_example.bin \
+  --key <private-key.pem> \
+  --key-digest <digest.bin> \
+  --partitions examples/netbridge/esp32/partitions_secure.csv \
+  --port <PORT>
+```
+
+Запускайте команду из окружения ESP-IDF (тогда `IDF_PATH` и `IDF_PYTHON_ENV_PATH` уже заданы) либо передайте `--idf-path <IDF_PATH>` и `--python <IDF-python>`. Инструмент:
+
+- проверяет, что ключ соответствует digest (`--key-digest`, рекомендуется), и останавливается до подписи при несовпадении;
+- подписывает app через `espsecure.py sign_data --version 2` в `<app>-signed.bin` и проверяет подпись `verify_signature`;
+- пишет подписанный образ в `ota_0` (`0x20000`) через `esptool.py --no-stub --encrypt` и делает hard reset;
+- при необходимости `--erase-otadata` стирает `otadata` перед записью, чтобы загрузчик выбрал `ota_0`; по умолчанию `otadata` не трогается;
+- `--erase-nvs` опционально стирает раздел `nvs` перед записью (удаляет сохранённые настройки); это нужно, например, при переходе на образ SDK с платы, где прежняя прошивка использовала NVS-шифрование со своим `nvs_key`, — тогда указывайте `--erase-otadata --erase-nvs` (или прошивайте в активный слот через `--partition ota_1`);
+- поддерживает `--sign-only` и `--dry-run`, `--addr <hex>` для ручного адреса и `--partition <name>` для выбора другого OTA-слота из таблицы.
+
+Инструмент обновляет только app-раздел и **не** трогает bootloader и partition table; для их обновления нужна отдельная подписанная процедура. eFuse-биты Secure Boot, Flash Encryption и Secure Download Mode необратимы: **сбросить плату обратно в обычный незащищённый режим нельзя**. Без ключа, соответствующего прошитому digest, плата не примет новый образ; потеря обоих ключей означает невозможность UART-обновления. Приватные ключи и digest хранятся вне репозитория и не коммитятся.
+
 ## Документация
 
-- [Архитектура SDK](docs/architecture.md) — слои, CMake-цели, модель исполнения, протоколы, адаптеры, нативный HTTP/1.1 extra, OTA-extra, WebSocket/SSE extra, моторы, файловые системы и блочные носители, порты, netbridge, бюджет памяти, безопасность и тестирование.
+- [Архитектура SDK](docs/architecture.md) — слои, CMake-цели, модель исполнения, протоколы, адаптеры, нативный HTTP/1.1 extra, OTA-extra, WebSocket/SSE extra, LED-гирлянда, SPI-дисплей и сервис расширений, Kconfig/CMake-конфигурация, моторы, файловые системы и блочные носители, порты, netbridge, бюджет памяти, безопасность и тестирование.
+- [ESP-IDF пример cogitor-iot-garland](examples/cogitor-iot-garland/README.md) — подключение к IoT-платформе, расширения applets и управление лентами GPIO16/GPIO17 из платформы.
 
 ## Структура репозитория
 
@@ -76,12 +151,18 @@ ctest --test-dir build/host --output-on-failure
 | `include/cogitor/ota/` | Опциональный extra: `Manifest`/`Url`, `Downloader`/`HttpDownloader`, `FirmwareTarget`/`BlockDeviceTarget`, `Updater` |
 | `include/cogitor/ws/` | Опциональный extra: handshake, `Connection`, `WebSocketClient`, `WebSocketServer`, типы RFC 6455 |
 | `include/cogitor/sse/` | Опциональный extra: `Parser`, `Writer`, `Client`, `EventView` для `text/event-stream` |
+| `include/cogitor/extensions/` | Опциональный extra: `ExtensionService` — реестр расширений, манифесты, persisted-конфигурация и RPC `extension` |
+| `include/cogitor/garland/` | Опциональный extra: `effects`, `config`, `LedStripService`, `GarlandService` и JSON-конфигурация гирлянды |
+| `include/cogitor/display/` | Опциональный extra: RGB565-типы и дизеринг, шрифт 8×8, драйвер `Lcd` для GC9A01/ST7789 |
 | `include/cogitor/motor/` | Интерфейс `Motor`, PID, `VelocityRamp`, драйверы моторов |
-| `include/cogitor/app/` | `Service`, `ServiceManager`, `IotService`, `MotorService` |
+| `include/cogitor/app/` | `Service`, `ServiceManager`, `IotService`, `MetricsService`, `MotorService` |
 | `include/cogitor/adapters/` | Опциональные адаптеры AliCloud Alink и ThingsBoard |
-| `src/` | Реализации библиотечных целей, включая `src/http/`, `src/ota/`, `src/ws/`, `src/sse/`, `src/fs/` и `src/fs/spiffs_config/` |
-| `ports/` | Порты `host`, `linux`, `stm32`, `esp32` (включая `MemoryBlockDevice` и `FlashBlockDevice`) |
+| `src/` | Реализации библиотечных целей, включая `src/http/`, `src/ota/`, `src/ws/`, `src/sse/`, `src/garland/`, `src/extensions/`, `src/display/`, `src/fs/` и `src/fs/spiffs_config/` |
+| `ports/` | Порты `host`, `linux`, `stm32`, `esp32` (включая `MemoryBlockDevice`, `FlashBlockDevice`, RMT WS2812, `Esp32Lcd` и Wi-Fi STA `WifiSta`); ESP-IDF-компоненты `cogitor-*` лежат в `ports/esp32/components/` вместе с `Kconfig.projbuild` для `idf.py menuconfig` |
+| `tools/` | `cogitor_flash_secure.py` — подпись и шифрованная прошивка app для плат ESP32 Secure Boot v2 + Flash Encryption |
 | `integrations/netbridge/` | Интеграция netbridge для STM32 (CMake-цель) и ESP32 (ESP-IDF компонент) |
-| `examples/netbridge/` | Примеры приложений STM32/ESP32 с `NetbridgeExampleApp` |
-| `tests/` | Детерминированные host-тесты (включая `test_http`, `test_ota`, `test_ws`) и Linux-тесты |
+| `examples/cogitor-iot-garland/` | ESP-IDF-пример: MQTT/TLS к IoT-платформе, расширения `iot`/`led`/`garland`, мигающие ленты GPIO16/GPIO17, конфигурация из платформы |
+| `examples/netbridge/` | Примеры приложений STM32/ESP32 с `NetbridgeExampleApp`, включая `sdkconfig.defaults.secure` и `partitions_secure.csv` для ESP32-S3 |
+| `tests/` | Детерминированные host-тесты (включая `test_http`, `test_ota`, `test_ws`, `test_garland`, `test_extensions`, `test_display`, `test_metrics`) и Linux-тесты; `test_cogitor_flash_secure.py` проверяет secure-flash инструмент без оборудования |
 | `cmake/` | Шаблон сгенерированного заголовка бюджета памяти `config_generated.hpp` |
+| `CMakePresets.json` | Пресеты `host`, `host-garland`, `stm32-h743`, `stm32-f407` (Windows/MinGW) для нативной настройки CMake |

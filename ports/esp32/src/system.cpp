@@ -58,6 +58,18 @@ uint64_t uptime_s() noexcept
     return us > 0 ? static_cast<uint64_t>(us) / 1000000ull : 0ull;
 }
 
+void delay_ms(uint32_t ms) noexcept
+{
+    if (ms == 0u) {
+        return;
+    }
+    TickType_t ticks = pdMS_TO_TICKS(ms);
+    if (ticks == 0) {
+        ticks = 1;
+    }
+    vTaskDelay(ticks);
+}
+
 void reboot(uint32_t delay_ms) noexcept
 {
     if (delay_ms > 0u) {

@@ -1,3 +1,10 @@
 build/
+build-*/
 cmake-build-*/
 .idea/
+__pycache__/
+*.pyc
+
+# ESP-IDF generated config
+sdkconfig
+sdkconfig.old

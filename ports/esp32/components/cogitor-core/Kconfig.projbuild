@@ -1,0 +1,421 @@
+menu "Cogitor IoT SDK"
+
+    menu "Extras and filesystems"
+
+        config COGITOR_EXTRA_EXTENSIONS
+            bool "Build platform extensions/applets RPC service"
+            default y
+            help
+                Generic "extension" RPC service reporting applets and exposing
+                their manifests and persisted configuration.
+
+        config COGITOR_EXTRA_HTTP
+            bool "Build native HTTP/1.1 client/server extra"
+            default y
+            help
+                Native HTTP/1.1 client and server over hal::Stream.
+
+        config COGITOR_EXTRA_OTA
+            bool "Build OTA update extra"
+            default y
+            help
+                OTA manifest/updater engine; adds HttpDownloader when HTTP is enabled.
+
+        config COGITOR_EXTRA_WS
+            bool "Build WebSocket/SSE extra"
+            depends on COGITOR_EXTRA_HTTP
+            default y
+            help
+                RFC 6455 WebSocket and text/event-stream support over HTTP.
+
+        config COGITOR_EXTRA_GARLAND
+            bool "Build LED strip and garland extra"
+            default n
+            help
+                WS2812 strip service, effects engine and RPC methods.
+
+        config COGITOR_EXTRA_DISPLAY
+            bool "Build SPI LCD display extra"
+            default n
+            help
+                GC9A01 / ST7789 SPI panel driver, font and drawing helpers.
+
+        config COGITOR_FS_SPIFFS
+            bool "Build SPIFFS filesystem backend"
+            default y
+            help
+                SPIFFS volume over any hal::BlockDevice.
+
+        config COGITOR_FS_LITTLEFS
+            bool "Build LittleFS filesystem backend"
+            default n
+            help
+                LittleFS volume over any hal::BlockDevice.
+
+    endmenu
+
+    menu "Memory and buffers"
+
+        config COGITOR_LOOP_MAX_TIMERS
+            int "Max active Loop timers"
+            range 1 64
+            default 8
+
+        config COGITOR_LOOP_MAX_POSTS
+            int "Loop post ring capacity"
+            range 1 128
+            default 16
+
+        config COGITOR_LOOP_MAX_LISTENERS
+            int "Loop event listeners"
+            range 1 64
+            default 8
+
+        config COGITOR_JSON_MAX_DEPTH
+            int "Max JSON nesting depth"
+            range 1 32
+            default 8
+
+        config COGITOR_APP_MAX_SERVICES
+            int "Max services in ServiceManager"
+            range 1 64
+            default 12
+
+        config COGITOR_MQTT_RX_BUF
+            int "MQTT RX buffer bytes"
+            range 256 16384
+            default 4096
+            help
+                Incoming MQTT frames must fit here; raise for large extension configs.
+
+        config COGITOR_MQTT_TX_BUF
+            int "MQTT TX control packet buffer bytes"
+            range 128 4096
+            default 1536
+
+        config COGITOR_MQTT_TOPIC_MAX
+            int "MQTT topic max bytes"
+            range 32 512
+            default 128
+
+        config COGITOR_MQTT_MAX_SUBS
+            int "MQTT subscription filters max"
+            range 1 32
+            default 8
+
+        config COGITOR_IOT_MAX_RPC
+            int "Max registered RPC methods"
+            range 1 64
+            default 16
+
+        config COGITOR_IOT_RPC_METHOD_MAX
+            int "RPC method name max"
+            range 8 128
+            default 32
+
+        config COGITOR_IOT_RPC_PARAMS_MAX
+            int "RPC params JSON max"
+            range 256 16384
+            default 4096
+
+        config COGITOR_IOT_RESP_BUF
+            int "RPC response buffer bytes"
+            range 256 16384
+            default 4096
+
+        config COGITOR_IOT_JSON_BUF
+            int "Session uplink JSON buffer bytes"
+            range 512 32768
+            default 8192
+
+        config COGITOR_IOT_ID_MAX
+            int "Request/response id max bytes"
+            range 8 128
+            default 64
+
+        config COGITOR_COAP_PACKET_MAX
+            int "CoAP UDP datagram buffer bytes"
+            range 64 4096
+            default 640
+
+        config COGITOR_COAP_PAYLOAD_MAX
+            int "CoAP outbound request payload bytes"
+            range 64 4096
+            default 512
+
+        config COGITOR_COAP_MAX_PENDING
+            int "CoAP in-flight requests max"
+            range 1 64
+            default 24
+
+        config COGITOR_COAP_MAX_OBSERVES
+            int "CoAP active observes max"
+            range 1 32
+            default 8
+
+        config COGITOR_COAP_PATH_MAX
+            int "CoAP Uri-Path max bytes"
+            range 16 256
+            default 64
+
+        config COGITOR_COAP_QUERY_MAX
+            int "CoAP Uri-Query max bytes"
+            range 16 1024
+            default 256
+
+        config COGITOR_COAP_BLOCKWISE_MAX
+            int "CoAP assembled Block2 response max bytes"
+            range 64 8192
+            default 1024
+
+        config COGITOR_MOTOR_MAX_MOTORS
+            int "Max motors registered in MotorService"
+            range 1 32
+            default 4
+
+        config COGITOR_MOTOR_ID_MAX
+            int "Motor id max bytes including terminator"
+            range 4 64
+            default 16
+
+        config COGITOR_FS_PATH_MAX
+            int "Filesystem path max bytes including terminator"
+            range 32 512
+            default 128
+
+        config COGITOR_FS_MAX_OPEN_FILES
+            int "Max open files per filesystem volume"
+            range 1 16
+            default 4
+
+        config COGITOR_HTTP_HOST_MAX
+            int "HTTP Host header/client host max bytes"
+            range 32 512
+            default 128
+
+        config COGITOR_HTTP_METHOD_MAX
+            int "HTTP custom method max bytes"
+            range 4 32
+            default 16
+
+        config COGITOR_HTTP_MAX_TARGET
+            int "HTTP request target max bytes"
+            range 32 1024
+            default 256
+
+        config COGITOR_HTTP_MAX_REASON
+            int "HTTP status reason phrase max bytes"
+            range 16 256
+            default 64
+
+        config COGITOR_HTTP_MAX_LINE
+            int "HTTP start/header line max bytes"
+            range 64 2048
+            default 512
+
+        config COGITOR_HTTP_MAX_HEADERS
+            int "HTTP max headers per message"
+            range 1 64
+            default 16
+
+        config COGITOR_HTTP_MAX_HEADER_BYTES
+            int "HTTP raw header block max bytes"
+            range 64 8192
+            default 1024
+
+        config COGITOR_HTTP_MAX_CHUNK_LINE
+            int "HTTP chunk-size line max bytes"
+            range 16 256
+            default 64
+
+        config COGITOR_HTTP_RX_BUF
+            int "HTTP connection receive buffer bytes"
+            range 64 4096
+            default 256
+
+        config COGITOR_HTTP_MAX_ROUTES
+            int "HTTP server routes max"
+            range 1 32
+            default 8
+
+        config COGITOR_OTA_VERSION_MAX
+            int "OTA manifest version max bytes"
+            range 8 128
+            default 32
+
+        config COGITOR_OTA_MODULE_MAX
+            int "OTA module name max bytes"
+            range 4 64
+            default 16
+
+        config COGITOR_OTA_URL_MAX
+            int "OTA firmware URL max bytes"
+            range 64 2048
+            default 512
+
+        config COGITOR_OTA_SHA256_MAX
+            int "OTA SHA-256 hex digest max bytes"
+            range 32 128
+            default 64
+
+        config COGITOR_WS_MAX_MESSAGE
+            int "WebSocket assembled message max bytes"
+            range 64 16384
+            default 1024
+
+        config COGITOR_WS_CLOSE_REASON_MAX
+            int "WebSocket close reason max bytes (<=123)"
+            range 16 123
+            default 123
+
+        config COGITOR_SSE_LINE_MAX
+            int "SSE input line max bytes"
+            range 64 4096
+            default 768
+
+        config COGITOR_SSE_EVENT_MAX
+            int "SSE event type max bytes"
+            range 8 128
+            default 64
+
+        config COGITOR_SSE_DATA_MAX
+            int "SSE event data max bytes"
+            range 32 4096
+            default 512
+
+        config COGITOR_SSE_ID_MAX
+            int "SSE event id max bytes"
+            range 16 512
+            default 128
+
+    endmenu
+
+    menu "LED strip and garland"
+
+        depends on COGITOR_EXTRA_GARLAND
+
+        config COGITOR_LED_MAX_STRIPS
+            int "Max concurrent LED strips and registered drivers"
+            range 1 8
+            default 4
+
+        config COGITOR_LED_MAX_PIXELS
+            int "Max LEDs per strip"
+            range 1 1024
+            default 256
+
+        config COGITOR_LED_DEFAULT_BRIGHTNESS
+            int "Default brightness when attach omits it (1-255)"
+            range 1 255
+            default 32
+
+        config COGITOR_GARLAND_CONFIG_MAX
+            int "Garland config JSON buffer bytes"
+            range 256 4096
+            default 1024
+
+        config COGITOR_GARLAND_MAX_CMD
+            int "Max paint commands per frame"
+            range 8 256
+            default 64
+
+    endmenu
+
+    menu "SPI LCD display"
+
+        depends on COGITOR_EXTRA_DISPLAY
+
+        choice COGITOR_DISPLAY_CONTROLLER
+            prompt "LCD controller"
+            default COGITOR_DISPLAY_CONTROLLER_GC9A01
+
+            config COGITOR_DISPLAY_CONTROLLER_GC9A01
+                bool "GC9A01 round 1.28\" 240x240"
+
+            config COGITOR_DISPLAY_CONTROLLER_ST7789
+                bool "ST7789 240x240"
+        endchoice
+
+        config COGITOR_DISPLAY_SPI_HOST
+            int "SPI host id (ESP-IDF spi_host_device_t: 0=SPI1, 1=SPI2, 2=SPI3)"
+            range 0 2
+            default 2
+
+        config COGITOR_DISPLAY_PIN_SCK
+            int "SPI SCLK GPIO"
+            default 12 if COGITOR_DISPLAY_CONTROLLER_GC9A01
+            default 14
+
+        config COGITOR_DISPLAY_PIN_MOSI
+            int "SPI MOSI GPIO"
+            default 11 if COGITOR_DISPLAY_CONTROLLER_GC9A01
+            default 15
+
+        config COGITOR_DISPLAY_PIN_DC
+            int "Data/command GPIO"
+            default 8 if COGITOR_DISPLAY_CONTROLLER_GC9A01
+            default 10
+
+        config COGITOR_DISPLAY_PIN_CS
+            int "Chip select GPIO (-1 = none)"
+            default 10 if COGITOR_DISPLAY_CONTROLLER_GC9A01
+            default 13
+
+        config COGITOR_DISPLAY_PIN_RST
+            int "Reset GPIO (-1 = software reset only)"
+            default 9 if COGITOR_DISPLAY_CONTROLLER_GC9A01
+            default 16
+
+        config COGITOR_DISPLAY_PIN_BLK
+            int "Backlight GPIO (-1 = none)"
+            default -1 if COGITOR_DISPLAY_CONTROLLER_GC9A01
+            default 21
+
+        config COGITOR_DISPLAY_WIDTH
+            int "Panel width pixels"
+            range 16 480
+            default 240
+
+        config COGITOR_DISPLAY_HEIGHT
+            int "Panel height pixels"
+            range 16 480
+            default 240
+
+        config COGITOR_DISPLAY_X_OFFSET
+            int "Column address offset"
+            range 0 320
+            default 0
+
+        config COGITOR_DISPLAY_Y_OFFSET
+            int "Row address offset"
+            range 0 320
+            default 0
+
+        config COGITOR_DISPLAY_SPI_MHZ
+            int "SPI clock MHz"
+            range 1 80
+            default 20 if COGITOR_DISPLAY_CONTROLLER_GC9A01
+            default 40
+
+        config COGITOR_DISPLAY_SPI_MODE
+            int "SPI mode (0-3)"
+            range 0 3
+            default 0 if COGITOR_DISPLAY_CONTROLLER_GC9A01
+            default 3
+
+        config COGITOR_DISPLAY_INVERT
+            bool "Invert colors (INVON)"
+            default y
+
+        config COGITOR_DISPLAY_BGR
+            bool "Use BGR color order"
+            default y if COGITOR_DISPLAY_CONTROLLER_GC9A01
+
+        config COGITOR_DISPLAY_CHUNK_PIXELS
+            int "Pixel transfer chunk buffer size"
+            range 16 256
+            default 64
+
+    endmenu
+
+endmenu

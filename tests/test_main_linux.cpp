@@ -5,11 +5,13 @@ void core();
 void loop();
 void json();
 void linux_port();
+void netlink();
 void coap();
 void state_machine();
 void mqtt();
 void session();
 void iot_service();
+void metrics();
 void motor();
 void fs();
 #ifdef COGITOR_TEST_ALICLOUD
@@ -27,6 +29,15 @@ void ota();
 #ifdef COGITOR_TEST_WS
 void ws();
 #endif
+#ifdef COGITOR_TEST_GARLAND
+void garland();
+#endif
+#ifdef COGITOR_TEST_DISPLAY
+void display();
+#endif
+#ifdef COGITOR_TEST_EXTENSIONS
+void extensions();
+#endif
 } // namespace tests
 
 int main()
@@ -35,11 +46,13 @@ int main()
     tests::loop();
     tests::json();
     tests::linux_port();
+    tests::netlink();
     tests::coap();
     tests::state_machine();
     tests::mqtt();
     tests::session();
     tests::iot_service();
+    tests::metrics();
     tests::motor();
     tests::fs();
 #ifdef COGITOR_TEST_ALICLOUD
@@ -56,6 +69,15 @@ int main()
 #endif
 #ifdef COGITOR_TEST_WS
     tests::ws();
+#endif
+#ifdef COGITOR_TEST_GARLAND
+    tests::garland();
+#endif
+#ifdef COGITOR_TEST_DISPLAY
+    tests::display();
+#endif
+#ifdef COGITOR_TEST_EXTENSIONS
+    tests::extensions();
 #endif
     std::printf("checks=%d failures=%d\n", test::g_checks, test::g_failures);
     return test::g_failures == 0 ? 0 : 1;

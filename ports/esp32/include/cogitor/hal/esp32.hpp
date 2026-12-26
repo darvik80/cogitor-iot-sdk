@@ -5,11 +5,15 @@
 #include <span>
 #include <string_view>
 
+#include "cogitor/core/config.hpp"
 #include "cogitor/hal/block_device.hpp"
 #include "cogitor/hal/datagram.hpp"
 #include "cogitor/hal/encoder.hpp"
 #include "cogitor/hal/gpio.hpp"
 #include "cogitor/hal/i2c.hpp"
+#include "cogitor/hal/led_strip.hpp"
+#include "cogitor/hal/metrics.hpp"
+#include "cogitor/hal/netlink.hpp"
 #include "cogitor/hal/pwm.hpp"
 #include "cogitor/hal/sdio.hpp"
 #include "cogitor/hal/spi.hpp"
@@ -301,6 +305,45 @@ private:
     bool inverted_ = false;
 };
 
+/// WS2812-compatible addressable LED strips over ESP-IDF RMT TX channels.
+/// Each attached GPIO owns one RMT channel; frames are sent in GRB order.
+class LedStrip final : public cogitor::hal::LedStrip {
+public:
+    static constexpr unsigned kMaxStrips = COGITOR_LED_MAX_STRIPS;
+    static constexpr unsigned kMaxPixels = COGITOR_LED_MAX_PIXELS;
+
+    LedStrip() noexcept = default;
+    ~LedStrip() override;
+    LedStrip(const LedStrip&) = delete;
+    LedStrip& operator=(const LedStrip&) = delete;
+
+    Status attach(int gpio, uint16_t count) override;
+    void detach(int gpio) noexcept override;
+    void detach_all() noexcept override;
+    bool attached(int gpio) const noexcept override;
+    Status show(int gpio, std::span<const LedPixel> pixels) override;
+
+    uint32_t show_calls() const noexcept { return show_calls_; }
+
+private:
+    struct Channel {
+        int gpio = -1;
+        uint16_t count = 0;
+        void* channel = nullptr;
+        void* encoder = nullptr;
+        bool enabled = false;
+    };
+
+    Channel* find(int gpio) noexcept;
+    const Channel* find(int gpio) const noexcept;
+    Channel* alloc_slot() noexcept;
+    void destroy(Channel& ch) noexcept;
+
+    Channel channels_[kMaxStrips > 0 ? kMaxStrips : 1]{};
+    uint8_t staging_[kMaxPixels > 0 ? kMaxPixels * 3u : 3u]{};
+    uint32_t show_calls_ = 0;
+};
+
 /// SDMMC slot pin mapping. Unused data pins are -1.
 struct SdioPins {
     int slot = 0;
@@ -334,6 +377,44 @@ private:
     SdioPins pins_;
     bool slot_ready_ = false;
     bool started_ = false;
+};
+
+/// Wi-Fi station link over esp_netif/esp_wifi. Credentials are copied at
+/// construction and the driver keeps reconnecting until stop().
+class WifiSta final : public cogitor::hal::NetLink, public cogitor::hal::MetricsSource {
+public:
+    static constexpr std::size_t kMaxSsid = 32;
+    static constexpr std::size_t kMaxPassword = 64;
+
+    WifiSta(std::string_view ssid, std::string_view password) noexcept;
+    ~WifiSta() override;
+    WifiSta(const WifiSta&) = delete;
+    WifiSta& operator=(const WifiSta&) = delete;
+
+    Status start() override;
+    void stop() noexcept override;
+    bool link_up() const noexcept override;
+
+    /// wifiConnected plus, while associated, wifiRssi, wifiChannel, wifiSsid
+    /// and wifiIp.
+    bool write(cogitor::JsonWriter& out) noexcept override;
+
+private:
+    static void on_event(void* arg, const char* base, int32_t id, void* data);
+
+    char ssid_[kMaxSsid + 1] = {};
+    char password_[kMaxPassword + 1] = {};
+    void* netif_ = nullptr;
+    void* wifi_event_ = nullptr;
+    void* ip_event_ = nullptr;
+    bool started_ = false;
+    volatile bool link_up_ = false;
+};
+
+/// Heap and PSRAM counters of the running firmware.
+class HeapMetrics final : public cogitor::hal::MetricsSource {
+public:
+    bool write(cogitor::JsonWriter& out) noexcept override;
 };
 
 } // namespace cogitor::hal::esp32

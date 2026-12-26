@@ -83,6 +83,16 @@ uint32_t now_ms() noexcept { return stm32::clock_now_ms(); }
 
 uint64_t uptime_s() noexcept { return static_cast<uint64_t>(now_ms()) / 1000u; }
 
+void delay_ms(uint32_t ms) noexcept
+{
+    if (ms == 0u) {
+        return;
+    }
+    const uint32_t start = stm32::clock_now_ms();
+    while (static_cast<uint32_t>(stm32::clock_now_ms() - start) < ms) {
+    }
+}
+
 void reboot(uint32_t delay_ms) noexcept
 {
     if (delay_ms > 0u) {

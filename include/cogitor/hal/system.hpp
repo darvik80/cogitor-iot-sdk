@@ -15,6 +15,7 @@ enum class LogLevel : uint8_t { Debug = 0, Info = 1, Warn = 2, Error = 3 };
 
 uint32_t now_ms() noexcept;
 uint64_t uptime_s() noexcept;
+void delay_ms(uint32_t ms) noexcept;
 void reboot(uint32_t delay_ms = 0) noexcept;
 
 /// Fills out with entropy suitable for TLS nonces/keys. false if unavailable.
