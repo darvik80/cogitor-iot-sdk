@@ -31,7 +31,9 @@
 #include "cogitor/iot/mqtt_transport.hpp"
 #include "cogitor/proto/mqtt/client.hpp"
 #endif
+#include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "nvs_flash.h"
 
 #if !CONFIG_COGITOR_GARLAND_TRANSPORT_COAP
@@ -79,6 +81,35 @@ constexpr const char* const kIotSoftDeps[] = {"mqtt", "coap", nullptr};
 cogitor::garland::LedStripService* g_led = nullptr;
 cogitor::garland::GarlandService* g_garland = nullptr;
 cogitor::app::IotService* g_iot = nullptr;
+
+/// Raw boot clock in "epoch" shape: monotonic microseconds since power-on,
+/// widened to ms. IotService measures its NTP offset against this clock, so it
+/// must stay uncorrected; only synced_epoch_ms() below applies the offset.
+int64_t boot_epoch_ms() noexcept
+{
+    return static_cast<int64_t>(esp_timer_get_time()) / 1000;
+}
+
+int64_t g_ntp_offset_ms = 0;
+
+uint64_t synced_epoch_ms() noexcept
+{
+    const int64_t epoch = boot_epoch_ms() + g_ntp_offset_ms;
+    return epoch > 0 ? static_cast<uint64_t>(epoch) : 0u;
+}
+
+/// Chained after IotService::on_ntp_response, which already stored the offset.
+void on_ntp_response(const cogitor::iot::NtpResult&) noexcept
+{
+    if (g_iot == nullptr || !g_iot->ntp_synced() ||
+        g_iot->ntp_offset_ms() == g_ntp_offset_ms) {
+        return;
+    }
+    g_ntp_offset_ms = g_iot->ntp_offset_ms();
+    ESP_LOGI(kTag, "ntp synced: offset=%lld ms epoch=%llu",
+             static_cast<long long>(g_ntp_offset_ms),
+             static_cast<unsigned long long>(synced_epoch_ms()));
+}
 
 char g_garland_cfg_buf[cogitor::garland::GarlandService::kConfigMax]{};
 
@@ -190,6 +221,7 @@ extern "C" void app_main(void)
     static hal::esp32::UdpDatagram udp;
     iot::CoapTransportOptions coap_opts{};
     coap_opts.port = kDeviceConfig.port;
+    coap_opts.epoch_clock = &synced_epoch_ms;
   #if CONFIG_COGITOR_GARLAND_COAP_PLAIN_UDP
     coap_opts.security = iot::CoapSecurity::PlainUdp;
     ESP_LOGI(kTag, "transport: CoAP over plain UDP with token auth");
@@ -206,8 +238,9 @@ extern "C" void app_main(void)
     static iot::Session session(transport, kDeviceConfig, storage);
     app::IotServiceOptions iot_opts{};
     iot_opts.net_up = &net_up;
-    iot_opts.epoch_clock = nullptr;
-    iot_opts.ntp_enabled = false;
+    iot_opts.epoch_clock = &boot_epoch_ms;
+    iot_opts.ntp_enabled = true;
+    iot_opts.fw_version = esp_app_get_description()->version;
     static app::IotService iot_svc(session, loop, iot_opts);
 
     static hal::esp32::LedStrip led_hw;
@@ -290,7 +323,10 @@ extern "C" void app_main(void)
     g_led = &led_svc;
     g_garland = &garland_svc;
     g_iot = &iot_svc;
+    session.on_ntp_response = cogitor::fn<&on_ntp_response>();
     session.on_online = bind<&extensions::ExtensionService::on_online>(&ext);
+    session.on_attribute_update =
+        bind<&extensions::ExtensionService::on_attribute_update>(&ext);
 
     app::ServiceManager services;
     if (!services.add(led_svc, 0u) || !services.add(garland_svc, 1u << 0) ||

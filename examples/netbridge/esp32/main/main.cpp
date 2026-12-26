@@ -9,7 +9,9 @@
 #include "cogitor/hal/port.hpp"
 #include "cogitor/iot/config.hpp"
 #include "cogitor/iot/transport.hpp"
+#include "esp_app_desc.h"
 #include "esp_err.h"
+#include "esp_timer.h"
 #include "netbridge_example_app.hpp"
 #include "nvs_flash.h"
 
@@ -33,6 +35,13 @@ const cogitor::iot::DeviceConfig kDeviceConfig{
     CONFIG_COGITOR_EXAMPLE_DEVICE_ID,
     CONFIG_COGITOR_EXAMPLE_ACCESS_TOKEN,
 };
+
+/// Monotonic boot clock: IotService turns it into wall time with the platform
+/// NTP offset, without an RTC or the LWIP SNTP client.
+int64_t boot_epoch_ms() noexcept
+{
+    return static_cast<int64_t>(esp_timer_get_time()) / 1000;
+}
 
 } // namespace
 
@@ -71,7 +80,11 @@ extern "C" void app_main(void)
     static mqtt::Client client(stream);
     static iot::MqttTransport transport(client, kDeviceConfig);
 #endif
-    static cogitor_example::NetbridgeExampleApp app(transport, loop, kDeviceConfig, storage);
+    app::IotServiceOptions iot_opts{};
+    iot_opts.epoch_clock = &boot_epoch_ms;
+    iot_opts.fw_version = esp_app_get_description()->version;
+    static cogitor_example::NetbridgeExampleApp app(transport, loop, kDeviceConfig,
+                                                    storage, iot_opts);
     if (!app.setup()) {
         return;
     }

@@ -486,6 +486,7 @@ sequenceDiagram
     P->>T: downlink a/upd or Observe v1/a/upd
     T-->>S: on_message(Channel::AttrUpdate, json)
     S-->>App: on_attribute_update(json)
+    App->>S: attribute_report({"<extension>": <applied configuration>})
 
     P->>T: downlink a/res or response to GET /v1/a
     T-->>S: on_message(Channel::AttrResponse, json)
@@ -494,6 +495,8 @@ sequenceDiagram
 ```
 
 For an unknown RPC method, `Session` produces a response with code `404`; errors and result codes are delivered to the platform in the standard JSON response.
+
+Desired attributes arrive as a flat JSON object. `extensions::ExtensionService::on_attribute_update` takes the keys that match a registered extension with a `set_config` operation and runs the value through the same path as the `config-set` RPC (a partial configuration update), then reports the actual configuration back as reported attributes — even when the write was rejected, so the desired/reported gap stays visible. Other keys are left to the application; extensions never read them.
 
 ## 6. Compatibility Adapters
 
@@ -1182,7 +1185,7 @@ Host tests require no hardware: the HAL ports are represented by fakes, and the 
 | `test_host`, `test_bus` | Host port and HAL GPIO/UART/SPI/I2C/PWM/Encoder interfaces |
 | `test_coap` | CoAP codec and client, Observe, Block1/Block2, retransmissions |
 | `test_mqtt` | MQTT 5 client, keepalive, QoS, subscriptions and the integration scenario with `IotService` |
-| `test_session`, `test_iot_service` | Session, RPC, attributes, NTP, logs, metrics, reconnection |
+| `test_session`, `test_iot_service` | Session, RPC, attributes, NTP, firmware version report, logs, metrics, reconnection |
 | `test_metrics` | `MetricsService`: frame shape and source order, a silent source, buffer overflow (`NoMem` without sending), offline (`Closed`), send error, source-table overflow, lifecycle and the timer, manual mode, the default `hal::uptime_s()`, integration with `ServiceManager` |
 | `test_netlink` | `hal::NetLink` and `hal::wait_link` over `FakeNetLink`: link up immediately, up after N polls, timeout, zero timeout, `poll_ms` clamping, the status of `start()` and `stop()` |
 | `test_motor` | PID, `VelocityRamp`, DC/Stepper/Servo, `MotorService` and motor RPCs |
@@ -1190,7 +1193,7 @@ Host tests require no hardware: the HAL ports are represented by fakes, and the 
 | `test_http` | `Headers`, message parsing/serialization, `BodyReader`; `http::Client` (Host/framing/keep-alive/validation/1xx/gzipped and chunked responses, errors, body limits); `http::Server` (routes, 404/405/501/431/417/413/408, `Expect: 100-continue`, pipelining, reading/discarding the body, fixed/chunked/close-delimited responses, HEAD/204/304, limits and malformed API calls, roundtrip with the client) |
 | `test_ota` | `parse_manifest`/`parse_url` (all fields, types, overflows, IPv6, ports, schemes, invalid characters), SHA-256 helpers; `BlockDeviceTarget` (geometry, region boundaries, erase/program/`sync`, errors, `abort`/retry); `Updater` (success, `progress_step`, unknown size, `max_image_bytes`, size and SHA mismatches, target/downloader errors, cancellation at all points, `Busy`/reentrancy, reuse); `HttpDownloader` (Host/port/IPv6, 200/chunked/close-delimited/1xx, non-200 and redirects, stream and sink errors, keep-alive) and the end-to-end OTA scenario over `MemoryBlockDevice` |
 | `test_ws` | HTTP upgrade (client/server, request and response validation, preserving bytes after 101, repeated `request()` → `Busy`); WS helpers (RFC accept vector, keys, close codes); `ws::Connection` (all frame lengths, masking by role, fragmentation, control frames between fragments, ping/pong, close handshake and echo, UTF-8, protocol codes `1002`/`1007`/`1009`, timeouts, stream break); `WebSocketClient` and `WebSocketServer` (successful handshake, subprotocol, all 400/405/426 rejections and 101 response errors); `sse::Parser` (BOM, CR/LF/CRLF across chunk boundaries, comments, multi-line data, id/retry, limits, sticky errors); `sse::Writer` (exact format, injections, sink errors); `sse::Client` (chunked, Content-Length, close-delimited, trailers, idle timeout with continuation, framing and open errors, state reset) |
-| `test_extensions` | `extensions::ExtensionService`: list/info/status, manifests, `config-get`/`config-set`, `start`/`stop`/`restart`, `transport.set`, dependencies and refs, errors and missing configuration |
+| `test_extensions` | `extensions::ExtensionService`: list/info/status, manifests, `config-get`/`config-set`, `start`/`stop`/`restart`, `transport.set`, dependencies and refs, desired attributes (apply, partial update, rejected and oversize writes reported as drift, unknown/null keys, offline apply), errors and missing configuration |
 | `test_garland` | `hal::LedStrip` and `LedStripService` (attach/replace/detach/capacities/HAL errors, the `led_attach`/`led_detach`/`led_list`/`set_led` RPCs, boundaries and the `400`/`404`/`503` codes); all 19 effects and `normalize_effect`/`effect_needs_tick`/`paint_frame` (strips, lengths, command limit, HSV/frame formulas); JSON configuration `write_config`/`parse_config` (full roundtrip, partial updates, clamping, `HH:MM` windows, duplicates, errors without changing the state); `GarlandService` (load/save, `quiet`/`active` windows with a midnight crossing, auto mode, timer rescheduling, restart, the `garland.get`/`garland.set` RPCs, all drawing branches) |
 | `test_display` | `display/types` (RGB565, `swap565`, Bayer, dithering) and the 8×8 font (glyph rows, ASCII 32..127, replacements); `Lcd::begin` validation and rollback on SPI errors at each step; the exact ST7789 and GC9A01 sequences (reset, MADCTL, COLMOD, the GC9A01 table of 42 commands, RAMCTRL, inversion, CASET/RASET, RAMWR, DISPON); `fill_rect`/`draw_bitmap`/`draw_text` clipping, negative origin, chunking and the `COGITOR_DISPLAY_CHUNK_PIXELS` limits, display/inversion/backlight control, the `Esp32Lcd` defaults from `COGITOR_DISPLAY_*` |
 | `test_cogitor_flash_secure.py` | `tools/cogitor_flash_secure.py`: dry-run, sign-only/verify, `ota_0`/`ota_1` selection from CSV and explicit `--addr`, size checks of the app and of the signed image, key digest (match/mismatch/format), `erase_region` for `otadata`/`nvs` before `write_flash`, the `COGITOR_SECURE_BOOT_KEY`/`COGITOR_FLASH_PORT`/`IDF_PATH`/`IDF_PYTHON_ENV_PATH` environments, argument, file and child-process errors |

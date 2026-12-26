@@ -8,6 +8,7 @@
 #include "cogitor/hal/port.hpp"
 #include "cogitor/hal/stm32.hpp"
 #include "cogitor/hal/storage.hpp"
+#include "cogitor/hal/system.hpp"
 #include "cogitor/iot/config.hpp"
 #include "cogitor/iot/transport.hpp"
 #include "netbridge_example_app.hpp"
@@ -75,6 +76,13 @@ public:
     cogitor::Status commit() override { return cogitor::Status::Unsupported; }
 };
 
+/// Seconds since scheduler start; IotService turns it into wall time with the
+/// platform NTP offset, so no RTC or LWIP SNTP client is required.
+int64_t boot_epoch_ms() noexcept
+{
+    return static_cast<int64_t>(cogitor::hal::uptime_s()) * 1000;
+}
+
 } // namespace
 
 /// Call from a FreeRTOS task after tcpip_init() and scheduler start.
@@ -104,7 +112,10 @@ extern "C" void cogitor_netbridge_example_start(void)
     static mqtt::Client client(stream);
     static iot::MqttTransport transport(client, kDeviceConfig);
 #endif
-    static cogitor_example::NetbridgeExampleApp app(transport, loop, kDeviceConfig, storage);
+    app::IotServiceOptions iot_opts{};
+    iot_opts.epoch_clock = &boot_epoch_ms;
+    static cogitor_example::NetbridgeExampleApp app(transport, loop, kDeviceConfig,
+                                                    storage, iot_opts);
     if (!app.setup()) {
         return;
     }

@@ -14,4 +14,4 @@ set(EXTRA_COMPONENT_DIRS
     "${COGITOR_NETBRIDGE_DIR}/hosts/esp32")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(cogitor_netbridge_esp32_example)
+project(cogitor_netbridge_esp32_example VERSION 1.0.0)

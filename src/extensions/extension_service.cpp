@@ -381,4 +381,45 @@ void ExtensionService::on_online() noexcept
     }
 }
 
+void ExtensionService::on_attribute_update(std::string_view desired_json) noexcept
+{
+    const JsonReader rd(desired_json);
+    bool matched = false;
+    for (uint8_t i = 0; i < count_; ++i) {
+        const ExtensionDef& d = entries_[i].def;
+        std::string_view raw;
+        if (d.ops.set_config == nullptr || !rd.find(d.name, raw) ||
+            JsonReader::is_null(raw)) {
+            continue;
+        }
+        matched = true;
+        if (raw.size() <= kMaxConfigBytes) {
+            (void)d.ops.set_config(d.ops.ctx, raw);
+        }
+    }
+    if (!matched || !session_.online()) {
+        return;
+    }
+    // Report every extension the desired payload touched, accepted or not: the
+    // platform compares desired against reported, so a rejected write has to
+    // show up as drift instead of looking converged.
+    JsonWriter w(std::span<char>(report_buf_, sizeof(report_buf_)));
+    bool ok = w.begin_object();
+    for (uint8_t i = 0; ok && i < count_; ++i) {
+        const Entry& entry = entries_[i];
+        std::string_view raw;
+        if (entry.def.ops.set_config == nullptr ||
+            !rd.find(entry.def.name, raw) || JsonReader::is_null(raw)) {
+            continue;
+        }
+        ok = w.key(entry.def.name) && write_config(entry, w);
+    }
+    ok = ok && w.end_object();
+    const Result<size_t> finished = w.finish();
+    if (ok && finished) {
+        (void)session_.attribute_report(
+            std::string_view(report_buf_, finished.value()));
+    }
+}
+
 } // namespace cogitor::extensions

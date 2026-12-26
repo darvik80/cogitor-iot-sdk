@@ -16,4 +16,6 @@ idf_component_register(
         cogitor-extensions
         cogitor-esp32
         cogitor-fs
+        esp_timer
+        esp_app_format
         nvs_flash)

@@ -1344,6 +1344,15 @@ int sess_rpc_echo(std::string_view params, cogitor::JsonWriter& w)
     return 0;
 }
 
+int g_ntp_calls = 0;
+cogitor::iot::NtpResult g_ntp_last{};
+
+void obs_session_ntp(const cogitor::iot::NtpResult& result)
+{
+    ++g_ntp_calls;
+    g_ntp_last = result;
+}
+
 struct CoapFakeStorage final : cogitor::hal::Storage {
     cogitor::Result<size_t> get(std::string_view, std::span<uint8_t>) override
     {
@@ -1459,6 +1468,78 @@ void test_coap_session_rpc_roundtrip()
         }
     }
     CHECK(saw_confirmable);
+}
+
+// NTP over the real transport: the POST carries the device send time and the
+// platform reply is parsed back into NtpResult for IotService to correct its clock.
+void test_coap_session_ntp_sync()
+{
+    FakeDatagram link;
+    DeviceConfig cfg;
+    cfg.host = "127.0.0.1";
+    cfg.product_id = "prod";
+    cfg.device_id = "dev1";
+    cfg.access_token = "tok";
+    CoapTransportOptions opts;
+    opts.security = CoapSecurity::PlainUdp;
+    opts.clock = &fake_clock;
+    opts.epoch_clock = &fake_epoch;
+    opts.heartbeat_s = 3600;
+    opts.keepalive_s = 0;
+    opts.reconnect_min_ms = 1000;
+    opts.reconnect_max_ms = 4000;
+    g_now = 0;
+    g_epoch = 1704067200000ULL;
+
+    CoapTransport transport(link, cfg, opts);
+    CoapFakeStorage storage;
+    cogitor::iot::Session session(transport, cfg, storage);
+    g_ntp_calls = 0;
+    g_ntp_last = cogitor::iot::NtpResult{};
+    session.on_ntp_response = cogitor::fn<&obs_session_ntp>();
+    CHECK(session.start() == Status::Ok);
+    CHECK(session.online());
+    CHECK_EQ_INT(link.sent.size(), 4u);
+    for (int i = 0; i < 3; ++i) {
+        coap::Message a = make_response(link.sent[static_cast<size_t>(i)], coap::kContent, "{}");
+        a.has_observe = true;
+        a.observe = 1;
+        link.push_rx(encode_msg(a));
+    }
+    link.push_rx(encode_msg(make_response(link.sent[3], coap::kChanged, "")));
+    transport.poll(0);
+
+    link.sent.clear();
+    CHECK(session.request_ntp(1704067200123LL) == Status::Ok);
+    CHECK_EQ_INT(link.sent.size(), 1u);
+    const coap::Message req = decode_msg(link.sent[0]);
+    CHECK(req.code == coap::kPost);
+    CHECK(req.path_view() == "v1/ntp");
+    CHECK(payload_string(req.payload_view()).find("\"deviceSendTime\":1704067200123") !=
+          std::string::npos);
+    CHECK_EQ_INT(g_ntp_calls, 0);
+
+    link.push_rx(encode_msg(make_response(
+        link.sent[0], coap::kContent,
+        R"json({"deviceSendTime":1704067200123,"serverRecvTime":1704067200550,"serverSendTime":1704067200560})json")));
+    transport.poll(0);
+    CHECK_EQ_INT(g_ntp_calls, 1);
+    CHECK_EQ_INT(g_ntp_last.device_send_ms, 1704067200123LL);
+    CHECK_EQ_INT(g_ntp_last.server_recv_ms, 1704067200550LL);
+    CHECK_EQ_INT(g_ntp_last.server_send_ms, 1704067200560LL);
+
+    // Some replies carry only serverTime; it fills both server stamps.
+    link.sent.clear();
+    CHECK(session.request_ntp(1704067210000LL) == Status::Ok);
+    link.push_rx(encode_msg(make_response(
+        link.sent[0], coap::kContent, R"json({"serverTime":1704067210900})json")));
+    transport.poll(0);
+    CHECK_EQ_INT(g_ntp_calls, 2);
+    CHECK_EQ_INT(g_ntp_last.device_send_ms, 0);
+    CHECK_EQ_INT(g_ntp_last.server_send_ms, 1704067210900LL);
+    CHECK_EQ_INT(g_ntp_last.server_recv_ms, 1704067210900LL);
+
+    session.stop();
 }
 
 void test_coap_transport_security_and_queue()
@@ -1895,6 +1976,7 @@ void coap()
     test_coap_transport_plain();
     test_coap_transport_keepalive();
     test_coap_session_rpc_roundtrip();
+    test_coap_session_ntp_sync();
     test_coap_transport_security_and_queue();
     test_coap_transport_reconnect_backoff();
     test_coap_udp_loopback();

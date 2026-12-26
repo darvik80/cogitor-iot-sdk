@@ -61,6 +61,12 @@ public:
     bool report_attributes() noexcept;
     void on_online() noexcept;
 
+    /// Applies the desired attributes whose keys name an extension that accepts
+    /// a configuration, using the same path as the `config-set` RPC, then
+    /// reports the resulting configurations back. Other keys are left to their
+    /// owners; wire to Session::on_attribute_update.
+    void on_attribute_update(std::string_view desired_json) noexcept;
+
 private:
     struct Entry {
         ExtensionDef def{};

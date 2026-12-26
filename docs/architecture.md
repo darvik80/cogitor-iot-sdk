@@ -486,6 +486,7 @@ sequenceDiagram
     P->>T: downlink a/upd или Observe v1/a/upd
     T-->>S: on_message(Channel::AttrUpdate, json)
     S-->>App: on_attribute_update(json)
+    App->>S: attribute_report({"<расширение>": <применённая конфигурация>})
 
     P->>T: downlink a/res или ответ на GET /v1/a
     T-->>S: on_message(Channel::AttrResponse, json)
@@ -494,6 +495,8 @@ sequenceDiagram
 ```
 
 Для неизвестного RPC-метода `Session` формирует ответ с кодом `404`; ошибки и коды результата передаются платформе в стандартном JSON-ответе.
+
+Desired-атрибуты приходят плоским JSON-объектом. `extensions::ExtensionService::on_attribute_update` берёт те ключи, которые совпадают с именем зарегистрированного расширения с `set_config`, и прогоняет значение по тому же пути, что и RPC `config-set` (частичное обновление конфигурации), после чего отдаёт фактическую конфигурацию в reported — в том числе когда запись отклонена, чтобы расхождение desired/reported осталось видно. Остальные ключи расширения не читают — они остаются приложению.
 
 ## 6. Адаптеры совместимости
 
@@ -1182,7 +1185,7 @@ Host-тесты не требуют оборудования: HAL-порты п�
 | `test_host`, `test_bus` | Host-порт и HAL-интерфейсы GPIO/UART/SPI/I2C/PWM/Encoder |
 | `test_coap` | Кодек и клиент CoAP, Observe, Block1/Block2, ретрансмиссии |
 | `test_mqtt` | Клиент MQTT 5, keepalive, QoS, подписки и интеграционный сценарий с `IotService` |
-| `test_session`, `test_iot_service` | Сессия, RPC, атрибуты, NTP, логи, метрики, переподключение |
+| `test_session`, `test_iot_service` | Сессия, RPC, атрибуты, NTP, отчёт версии прошивки, логи, метрики, переподключение |
 | `test_metrics` | `MetricsService`: форма кадра и порядок источников, молчащий источник, переполнение буфера (`NoMem` без отправки), офлайн (`Closed`), ошибка отправки, переполнение таблицы источников, жизненный цикл и таймер, ручной режим, дефолтный `hal::uptime_s()`, интеграция с `ServiceManager` |
 | `test_netlink` | `hal::NetLink` и `hal::wait_link` поверх `FakeNetLink`: ссылка поднята сразу, подъём после N опросов, таймаут, нулевой таймаут, клампинг `poll_ms`, статус `start()` и `stop()` |
 | `test_motor` | PID, `VelocityRamp`, DC/Stepper/Servo, `MotorService` и RPC моторов |
@@ -1190,7 +1193,7 @@ Host-тесты не требуют оборудования: HAL-порты п�
 | `test_http` | `Headers`, разбор/сериализация сообщений, `BodyReader`; `http::Client` (Host/фрейминг/keep-alive/валидация/1xx/сжатые и chunked ответы, ошибки, лимиты тела); `http::Server` (маршруты, 404/405/501/431/417/413/408, `Expect: 100-continue`, pipelining, чтение/отбрасывание тела, fixed/chunked/close-delimited ответы, HEAD/204/304, ограничения и некорректные вызовы API, roundtrip с клиентом) |
 | `test_ota` | `parse_manifest`/`parse_url` (все поля, типы, переполнения, IPv6, порты, схемы, недопустимые символы), SHA-256 хелперы; `BlockDeviceTarget` (геометрия, границы региона, стирание/программирование/`sync`, ошибки, `abort`/повтор); `Updater` (успех, `progress_step`, неизвестный размер, `max_image_bytes`, несовпадения размеров и SHA, ошибки target/downloader, отмена во всех точках, `Busy`/реентерабельность, повторное использование); `HttpDownloader` (Host/порт/IPv6, 200/chunked/close-delimited/1xx, не-200 и редиректы, ошибки потока и sink, keep-alive) и сквозной сценарий OTA поверх `MemoryBlockDevice` |
 | `test_ws` | HTTP upgrade (клиент/сервер, валидация запросов и ответов, сохранение байтов после 101, повторный `request()` → `Busy`); WS helpers (RFC accept-вектор, ключи, коды close); `ws::Connection` (все длины кадров, маскирование по роли, фрагментация, control-кадры между фрагментами, ping/pong, close handshake и эхо, UTF-8, protocol-коды `1002`/`1007`/`1009`, таймауты, обрыв потока); `WebSocketClient` и `WebSocketServer` (успешный handshake, subprotocol, все отклонения 400/405/426 и ошибки ответа 101); `sse::Parser` (BOM, CR/LF/CRLF через границы чанков, комментарии, многострочные data, id/retry, лимиты, липкие ошибки); `sse::Writer` (точный формат, инъекции, ошибки sink); `sse::Client` (chunked, Content-Length, close-delimited, trailers, таймаут простоя с продолжением, ошибки фрейминга и открытия, сброс состояния) |
-| `test_extensions` | `extensions::ExtensionService`: список/информация/статус, манифесты, `config-get`/`config-set`, `start`/`stop`/`restart`, `transport.set`, зависимости и refs, ошибки и отсутствие конфигурации |
+| `test_extensions` | `extensions::ExtensionService`: список/информация/статус, манифесты, `config-get`/`config-set`, `start`/`stop`/`restart`, `transport.set`, зависимости и refs, desired-атрибуты (применение, частичное обновление, отклонённая и слишком большая запись как расхождение, неизвестные и null-ключи, применение без соединения), ошибки и отсутствие конфигурации |
 | `test_garland` | `hal::LedStrip` и `LedStripService` (attach/replace/detach/ёмкости/ошибки HAL, RPC `led_attach`/`led_detach`/`led_list`/`set_led`, границы и коды `400`/`404`/`503`); все 19 эффектов и `normalize_effect`/`effect_needs_tick`/`paint_frame` (ленты, длины, лимит команд, HSV/формулы кадров); JSON-конфигурация `write_config`/`parse_config` (полный roundtrip, частичные обновления, клампинг, окна `HH:MM`, дубликаты, ошибки без изменения состояния); `GarlandService` (загрузка/сохранение, окна `quiet`/`active` с переходом через полночь, авторежим, перепланирование таймера, перезапуск, RPC `garland.get`/`garland.set`, все ветки отрисовки) |
 | `test_display` | `display/types` (RGB565, `swap565`, Байер, дизеринг) и шрифт 8×8 (строки глифов, ASCII 32..127, замены); валидация `Lcd::begin` и откат при ошибках SPI на каждом шаге; точные последовательности ST7789 и GC9A01 (сброс, MADCTL, COLMOD, таблица GC9A01 из 42 команд, RAMCTRL, инверсия, CASET/RASET, RAMWR, DISPON); отсечение `fill_rect`/`draw_bitmap`/`draw_text`, отрицательное начало, chunking и лимиты `COGITOR_DISPLAY_CHUNK_PIXELS`, управление дисплеем/инверсией/подсветкой, значения по умолчанию `Esp32Lcd` из `COGITOR_DISPLAY_*` |
 | `test_cogitor_flash_secure.py` | `tools/cogitor_flash_secure.py`: dry-run, sign-only/verify, выбор `ota_0`/`ota_1` из CSV и явный `--addr`, проверка размеров app и подписанного образа, digest ключа (совпадение/несовпадение/формат), `erase_region` для `otadata`/`nvs` перед `write_flash`, окружения `COGITOR_SECURE_BOOT_KEY`/`COGITOR_FLASH_PORT`/`IDF_PATH`/`IDF_PYTHON_ENV_PATH`, ошибки аргументов, файлов и дочерних процессов |

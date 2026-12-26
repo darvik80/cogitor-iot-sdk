@@ -1,6 +1,6 @@
 # Cogitor IoT garland example (ESP-IDF)
 
-Тестовый проект ESP-IDF для ESP32-S3: подключается к Cogitor IoT по MQTT/TLS, публикует атрибуты расширений и управляет WS2812-гирляндой с двух лент (по умолчанию GPIO16 × 8 и GPIO17 × 8). Пины, количество светодиодов, эффект и яркость меняются из платформы через RPC `extension` (`config-get`/`config-set`) для расширения `garland`.
+Тестовый проект ESP-IDF для ESP32-S3: подключается к Cogitor IoT по MQTT/TLS, публикует атрибуты расширений и управляет WS2812-гирляндой с двух лент (по умолчанию GPIO16 × 8 и GPIO17 × 8). Пины, количество светодиодов, эффект и яркость меняются из платформы через RPC `extension` (`config-get`/`config-set`) или desired-атрибут с ключом `garland`.
 
 ## Структура
 
@@ -32,10 +32,22 @@ idf.py menuconfig
 
 CoAP-транспорт держит UDP/DTLS-ассоциацию живым CoAP ping (`CoapTransportOptions::keepalive_s`, по умолчанию 15 с): NAT-binding и ассоциация протухают быстрее heartbeat, а на мёртвой ассоциации downlink-уведомления (RPC, desired-атрибуты, OTA) теряются без ошибки.
 
+Время на устройстве — из платформы: `IotService` синхронизируется через `v1/ntp` сразу после подключения и пересинхронизируется каждые 10 мин (`ntp_resync_ms`); базовые часы — монотонные `esp_timer`, RTC и LWIP SNTP не нужны. После первой синхронизации telemetry/log и CoAP heartbeat получают поле `ts` (в логе — `ntp synced: offset=...`).
+
+Версия прошивки берётся из `esp_app_get_description()` (в проекте задана `project(... VERSION 1.0.0)`) и отправляется на платформу при каждом подключении как OTA-версия: по ней платформа показывает `fw_version` и при наличии прошивки в каталоге продукта с другим номером запускает auto-OTA. Без `IotServiceOptions::fw_version` устройство версию не сообщает, и auto-OTA к нему не срабатывает.
+
 ```bash
 idf.py build
 idf.py -p <PORT> flash monitor
 ```
+
+Для CoAP/DTLS есть готовый профиль `sdkconfig.defaults.coap` (транспорт, порт 5684, `CONFIG_MBEDTLS_KEY_EXCHANGE_PSK` и `CONFIG_MBEDTLS_SSL_PROTO_DTLS`) — учётные данные он не содержит, их по-прежнему задаёт локальный `sdkconfig`:
+
+```bash
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.coap" idf.py set-target esp32s3
+```
+
+Для платы с Secure Boot добавляется третьим слоем `sdkconfig.defaults.secure`.
 
 Файл `sdkconfig` создаётся локально и не коммитится; не храните в нём реальные токены в общих профилях.
 
@@ -75,3 +87,5 @@ python tools/cogitor_flash_secure.py \
 - `{"action":"config-set","name":"garland","config":{"strips":[{"gpio":16,"length":8},{"gpio":17,"length":8}],"mode":"effect","effect":"blink","interval_ms":200,"brightness":32}}` — обновление лент/эффекта с сохранением в NVS.
 
 При первом запуске с пустым NVS пример сохраняет конфигурацию с миганием (`blink`) на GPIO16 × 8 и GPIO17 × 8.
+
+То же самое работает без RPC: desired-атрибут с ключом `garland` (`{"brightness":40}` или любой другой частью конфигурации) применяется через `ExtensionService::on_attribute_update` — с сохранением в NVS, а итоговая конфигурация возвращается в reported, поэтому отклонённое значение остаётся видно как расхождение desired/reported. Атрибуты с другими ключами пример не трогает.

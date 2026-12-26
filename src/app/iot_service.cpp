@@ -294,6 +294,9 @@ void IotService::on_online() noexcept
     if (opts_.logs_enabled) {
         (void)report_log("INFO", "iot", "online");
     }
+    if (!opts_.fw_version.empty()) {
+        (void)session_.ota_version(opts_.fw_version);
+    }
     if (opts_.ntp_enabled && opts_.epoch_clock != nullptr) {
         send_ntp_request(now);
     }

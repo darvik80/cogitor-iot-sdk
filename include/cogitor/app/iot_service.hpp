@@ -28,6 +28,11 @@ struct IotServiceOptions {
     ClockFn clock = nullptr;         ///< Monotonic ms; nullptr: hal::now_ms
     EpochFn epoch_clock = nullptr;   ///< Unix epoch ms; nullptr disables NTP and timestamps
     NetUpFn net_up = nullptr;        ///< nullptr: hal::net_up
+
+    /// Firmware version reported to the platform on every connect (OTA `main`
+    /// module). Empty keeps the device silent: the platform cannot target it by
+    /// version and auto-OTA never fires.
+    std::string_view fw_version = {};
 };
 
 struct IotServiceStats {

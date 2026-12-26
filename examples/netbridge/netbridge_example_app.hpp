@@ -22,8 +22,10 @@ class NetbridgeExampleApp {
 public:
     NetbridgeExampleApp(cogitor::iot::Transport& transport, cogitor::Loop& loop,
                         const cogitor::iot::DeviceConfig& cfg,
-                        cogitor::hal::Storage& storage) noexcept
-        : session_(transport, cfg, storage), iot_(session_, loop), metrics_(session_, loop)
+                        cogitor::hal::Storage& storage,
+                        const cogitor::app::IotServiceOptions& iot_opts = {}) noexcept
+        : session_(transport, cfg, storage), iot_(session_, loop, iot_opts),
+          metrics_(session_, loop)
     {
     }
 

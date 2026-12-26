@@ -64,6 +64,13 @@ struct FakeTransport final : iot::Transport {
             on_message(iot::Channel::RpcRequest, json);
         }
     }
+
+    void emit_attr(std::string_view json)
+    {
+        if (on_message) {
+            on_message(iot::Channel::AttrUpdate, json);
+        }
+    }
 };
 
 struct TestStorage final : hal::Storage {
@@ -430,12 +437,123 @@ void test_extension_failures()
     CHECK(r.data == "{}");
 }
 
+size_t report_count(FakeTransport& tr)
+{
+    size_t n = 0;
+    for (const FakeTransport::Sent& s : tr.sent) {
+        if (s.ch == iot::Channel::AttrReport) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+std::string last_report(FakeTransport& tr)
+{
+    std::string out;
+    for (const FakeTransport::Sent& s : tr.sent) {
+        if (s.ch == iot::Channel::AttrReport) {
+            out = s.json;
+        }
+    }
+    return out;
+}
+
+void test_desired_attributes()
+{
+    FakeTransport tr;
+    TestStorage storage;
+    iot::DeviceConfig cfg{};
+    cfg.host = "broker.test";
+    cfg.port = 1883;
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "token";
+    iot::Session session(tr, cfg, storage);
+
+    ExtensionModel garland_model;
+    ExtensionModel led_model;
+    ExtensionModel bare_model;
+    extensions::ExtensionService ext(session);
+    extensions::ExtensionDef bare{};
+    bare.name = "bare";
+    bare.ops.ctx = &bare_model;
+    bare.ops.running = &running_cb;
+    CHECK(ext.add(make_def(garland_model, "garland")) == Status::Ok);
+    CHECK(ext.add(make_def(led_model, "led")) == Status::Ok);
+    CHECK(ext.add(bare) == Status::Ok);
+    CHECK(ext.start());
+    session.on_attribute_update =
+        bind<&extensions::ExtensionService::on_attribute_update>(&ext);
+    CHECK(session.start() == Status::Ok);
+    CHECK(garland_model.config == R"({"effect":"off","brightness":32})");
+
+    // Keys that name no writable extension stay with their owners.
+    tr.sent.clear();
+    tr.emit_attr(R"({"fwVersion":"1.2.0","logLevel":2})");
+    CHECK_EQ_INT(report_count(tr), 0);
+    tr.emit_attr(R"({"garland":null,"led":null})");
+    CHECK_EQ_INT(report_count(tr), 0);
+    CHECK(led_model.config == R"({"effect":"off","brightness":32})");
+    tr.emit_attr(R"({"bare":{"x":1}})");
+    CHECK_EQ_INT(report_count(tr), 0);
+
+    // A writable extension gets exactly its own value token and the resulting
+    // config is reported back; untouched extensions stay out of the report.
+    tr.emit_attr(R"({"garland":{"effect":"chase"},"logLevel":2})");
+    CHECK(garland_model.config == R"({"effect":"chase"})");
+    CHECK_EQ_INT(report_count(tr), 1);
+    CHECK(last_report(tr) == R"({"garland":{"effect":"chase"}})");
+
+    // Several extensions in one desired update share a single report.
+    tr.emit_attr(R"({"garland":{"effect":"blink"},"led":{"brightness":64}})");
+    CHECK(led_model.config == R"({"brightness":64})");
+    CHECK_EQ_INT(report_count(tr), 2);
+    CHECK(last_report(tr) ==
+          R"({"garland":{"effect":"blink"},"led":{"brightness":64}})");
+
+    // A rejected write reports the config that is actually running, so the
+    // platform keeps desired and reported apart.
+    garland_model.set_status = Status::InvalidArg;
+    tr.emit_attr(R"({"garland":{"effect":"sparkler"}})");
+    CHECK(garland_model.config == R"({"effect":"blink"})");
+    CHECK_EQ_INT(report_count(tr), 3);
+    CHECK(last_report(tr) == R"({"garland":{"effect":"blink"}})");
+    garland_model.set_status = Status::Ok;
+
+    // Oversize values never reach the extension, but the drift is reported.
+    std::string big = R"({"garland":{"a":")";
+    big.append(extensions::ExtensionService::kMaxConfigBytes + 1, 'x');
+    big += R"("}})";
+    tr.emit_attr(big);
+    CHECK(garland_model.config == R"({"effect":"blink"})");
+    CHECK_EQ_INT(report_count(tr), 4);
+    CHECK(last_report(tr) == R"({"garland":{"effect":"blink"}})");
+
+    // Malformed desired payloads never reach the extensions.
+    tr.sent.clear();
+    tr.emit_attr(R"("garland")");
+    tr.emit_attr("{}");
+    tr.emit_attr("");
+    CHECK_EQ_INT(tr.sent.size(), 0);
+    CHECK(garland_model.config == R"({"effect":"blink"})");
+
+    // Transport down: the desired state is still applied, nothing is queued.
+    tr.sent.clear();
+    tr.stop();
+    CHECK(!session.online());
+    tr.emit_attr(R"({"garland":{"effect":"off"}})");
+    CHECK(garland_model.config == R"({"effect":"off"})");
+    CHECK_EQ_INT(tr.sent.size(), 0);
+}
+
 } // namespace
 
 void extensions()
 {
     test_registration();
     test_rpc_and_reporting();
+    test_desired_attributes();
     test_extension_failures();
 }
 

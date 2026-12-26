@@ -330,6 +330,45 @@ void test_start_stop_and_chaining()
     g_obs = nullptr;
 }
 
+void test_fw_version_report()
+{
+    g_net_up_flag = true;
+    test::g_fake_now = 0;
+    Loop loop(loop_hooks());
+    FakeStorage st;
+
+    FakeIotTransport silent_tr;
+    iot::Session silent_session(silent_tr, device_cfg(), st);
+    app::IotService silent(silent_session, loop, quiet_opts());
+    CHECK(silent.init());
+    CHECK(silent.start());
+    // Silence is the default: without a reported version the platform cannot
+    // target the device and auto-OTA never fires.
+    CHECK(silent_tr.sent.empty());
+    silent.stop();
+
+    FakeIotTransport tr;
+    iot::Session session(tr, device_cfg(), st);
+    app::IotServiceOptions opts = quiet_opts();
+    opts.fw_version = "1.2.3";
+    app::IotService svc(session, loop, opts);
+    CHECK(svc.init());
+    CHECK(svc.start());
+    CHECK_EQ_INT(tr.count(iot::Channel::OtaVersion), 1);
+    const FakeIotTransport::Sent* sent = tr.last(iot::Channel::OtaVersion);
+    CHECK(sent != nullptr);
+    if (sent != nullptr) {
+        CHECK(sent->json == R"({"version":"1.2.3","module":"main"})");
+    }
+
+    // Every reconnect re-reports the version.
+    tr.sent.clear();
+    tr.emit_disconnected();
+    tr.emit_connected();
+    CHECK_EQ_INT(tr.count(iot::Channel::OtaVersion), 1);
+    svc.stop();
+}
+
 void test_retry_backoff_and_recovery()
 {
     g_net_up_flag = true;
@@ -1088,6 +1127,7 @@ void test_service_manager_integration()
 void iot_service()
 {
     test_start_stop_and_chaining();
+    test_fw_version_report();
     test_retry_backoff_and_recovery();
     test_retry_clock_wrap();
     test_network_events_gating();
