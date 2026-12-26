@@ -1,5 +1,7 @@
 # Cogitor IoT SDK
 
+**Языки / Languages:** **Русский** · [English](README.en.md)
+
 Встраиваемый C++20 SDK для устройств Cogitor IoT: единый протокол Cogitor IoT v1 поверх MQTT 5 и CoAP/DTLS-PSK, транспортно-независимая сессия, сервисный слой, управление моторами, файловые системы LittleFS/SPIFFS поверх flash и SD-карт, нативный HTTP/1.1 клиент и сервер, WebSocket/SSE, OTA-обновление, LED-гирлянда, SPI-дисплей и платформенный сервис расширений как опциональные extra, порты host/Linux/STM32/ESP32, интеграция с netbridge, ESP-IDF компоненты `cogitor-*` с полноценным `idf.py menuconfig` и нативная конфигурация CMake (`ccmake`/`cmake-gui`/пресеты) для host/Linux/STM32. Совместимые адаптеры AliCloud Alink и ThingsBoard подключаются опционально и не входят в ядро SDK.
 
 Embedded C++20 SDK for Cogitor IoT devices: a single Cogitor IoT v1 protocol over MQTT 5 and CoAP/DTLS-PSK, a transport-independent session, a service layer, motor control, LittleFS/SPIFFS file systems on top of flash and SD cards, a native HTTP/1.1 client and server, WebSocket/SSE, OTA updates, LED garlands, an SPI display and a platform extension service as optional extras, host/Linux/STM32/ESP32 ports, and netbridge integration. ESP-IDF components `cogitor-*` ship with full `idf.py menuconfig`; host/Linux/STM32 are configured with native CMake (`ccmake`/`cmake-gui`/presets). Compatible AliCloud Alink and ThingsBoard adapters are optional and stay outside the SDK core.
@@ -137,6 +139,7 @@ python tools/cogitor_flash_secure.py \
 
 ## Документация
 
+- [English documentation](README.en.md) — полный перевод этого файла.
 - [Архитектура SDK](docs/architecture.md) — слои, CMake-цели, модель исполнения, протоколы, адаптеры, нативный HTTP/1.1 extra, OTA-extra, WebSocket/SSE extra, LED-гирлянда, SPI-дисплей и сервис расширений, Kconfig/CMake-конфигурация, моторы, файловые системы и блочные носители, порты, netbridge, бюджет памяти, безопасность и тестирование.
 - [ESP-IDF пример cogitor-iot-garland](examples/cogitor-iot-garland/README.md) — подключение к IoT-платформе, расширения applets и управление лентами GPIO16/GPIO17 из платформы.
 

@@ -1,0 +1,174 @@
+# Cogitor IoT SDK
+
+**Languages:** [Русский](README.md) · **English**
+
+Embedded C++20 SDK for Cogitor IoT devices: a single Cogitor IoT v1 protocol over MQTT 5 and CoAP/DTLS-PSK, a transport-independent session, a service layer, motor control, LittleFS/SPIFFS file systems on top of flash and SD cards, a native HTTP/1.1 client and server, WebSocket/SSE, OTA updates, LED garlands, an SPI display and a platform extension service as optional extras, host/Linux/STM32/ESP32 ports, and netbridge integration. ESP-IDF components `cogitor-*` ship with full `idf.py menuconfig`; host/Linux/STM32 are configured with native CMake (`ccmake`/`cmake-gui`/presets). Compatible AliCloud Alink and ThingsBoard adapters are optional and stay outside the SDK core.
+
+```mermaid
+flowchart LR
+    Device["Device<br/>STM32 · ESP32 · Linux · host"] --> SDK["Cogitor IoT SDK<br/>app → iot → proto → hal → core"]
+    SDK --> MQTT["MQTT 5<br/>Cogitor IoT v1"]
+    SDK --> CoAP["CoAP / DTLS-PSK<br/>Cogitor IoT v1"]
+    SDK -.-> ALI["AliCloud Alink<br/>optional adapter"]
+    SDK -.-> TB["ThingsBoard<br/>optional adapter"]
+    SDK -.-> HTTP["Native HTTP/1.1 client/server<br/>optional extra"]
+    SDK -.-> OTA["OTA: manifest · SHA-256 · updater<br/>optional extra"]
+    SDK -.-> WS["WebSocket (RFC 6455) · SSE<br/>optional extra"]
+    SDK -.-> GARLAND["LED garland: WS2812 · effects · RPC<br/>optional extra"]
+    SDK -.-> DISPLAY["SPI display: GC9A01 · ST7789 · font<br/>optional extra"]
+    MQTT --> Platform["Cogitor IoT platform"]
+    CoAP --> Platform
+```
+
+## Features
+
+- **One protocol, different transports.** `iot::Session` works over an abstract `iot::Transport`; the implementations are `MqttTransport` and `CoapTransport`.
+- **External platform compatibility.** `adapter::alicloud::AlinkTransport` and `adapter::thingsboard::ThingsBoardTransport` map the session channels onto native Alink and ThingsBoard topics.
+- **No dynamic memory in the core.** Buffer and table capacities are fixed at build time, and `Result<T>` does not use exceptions.
+- **Cooperative execution model.** A single thread owns the `core::Loop`; timers, events and RPC handlers run sequentially.
+- **Service layer.** `app::ServiceManager` drives the lifecycle, `app::IotService` handles the connection, backoff, NTP, logs and session metrics, `app::MetricsService` handles device metrics, and `app::MotorService` drives motors over RPC.
+- **Device metrics.** `hal::MetricsSource` adds fields to the telemetry frame produced by `app::MetricsService` (`uptimeSeconds` plus the registered sources): `hal::esp32::HeapMetrics` (heap/PSRAM), `hal::esp32::WifiSta` (association, RSSI, channel, SSID, IP) and `app::NetbridgeMetrics` (netlink readiness and baud, bridge Wi-Fi, bridge counters and heap).
+- **Motors.** `DcMotor`, `StepperMotor` and `ServoMotor` with PID, acceleration/velocity limits, encoders and telemetry.
+- **File systems and block devices.** `hal::BlockDevice` abstracts flash and SD cards; `fs::FileSystem` provides a single API, `LittleFsVolume` and `SpiffsVolume` run on static buffers, and `SdCardBlockDevice` implements the SD protocol over `hal::Sdio`. On ESP32 `FlashBlockDevice` is available on top of an ESP-IDF partition, and on host a deterministic `MemoryBlockDevice`.
+- **Native HTTP/1.1 extra.** `http::Client` and `http::Server` run over `hal::Stream`/`hal::TlsStream` and support keep-alive, streaming bodies, chunked encoding and trailers, `Expect: 100-continue`, plus strict framing validation for both requests and responses. The component is independent of the application core and is enabled with `COGITOR_EXTRA_HTTP`.
+- **WebSocket/SSE extra.** `ws::Connection`, `ws::WebSocketClient` and `ws::WebSocketServer` implement RFC 6455 on top of `http::Client`/`http::Server` and `hal::Stream`: opening handshake, role-based masking, fragmentation, ping/pong, close handshake, UTF-8 validation and fixed-buffer message reassembly. `sse::Parser`, `sse::Writer` and `sse::Client` handle `text/event-stream`: BOM, CR/LF/CRLF, multi-line `data`, `id`, `retry`, chunked/Content-Length/close-delimited bodies and reconnection. The extra is enabled with `COGITOR_EXTRA_WS` (requires `COGITOR_EXTRA_HTTP=ON`).
+- **OTA update extra.** `ota::Updater`, `ota::BlockDeviceTarget` and the optional `ota::HttpDownloader` implement the Cogitor IoT OTA contract (`o/ver`, `o/q`, `o/p`, `o/upd`, `o/can`): strict manifest and URL parsing, streaming the image into a `hal::BlockDevice`, SHA-256 verification before `finish()`, and progress and cancellation with fixed buffers. The engine does not depend on HTTP; the downloader is added when `COGITOR_EXTRA_HTTP=ON`, and the whole extra is enabled with `COGITOR_EXTRA_OTA`.
+- **LED garland extra.** `hal::LedStrip` abstracts addressable WS2812 strips (RMT TX on ESP32), `garland::LedStripService` manages several strips over RPC (`led_attach`, `led_detach`, `led_list`, `set_led`), and `garland::GarlandService` keeps its JSON configuration in `hal::Storage`, schedules frames on the `Loop`, supports 19 effects, silence/activity windows, automatic switching and the RPCs `garland.get`/`garland.set`. The extra is enabled with `COGITOR_EXTRA_GARLAND` (also enabled in `examples/cogitor-iot-garland`).
+- **Platform extensions (applets).** `extensions::ExtensionService` publishes the device application list in the attributes (`features: ["extensions","rpc"]`, `transport`, `apps`) and serves the `extension` RPC (`list`, `info`, `config-get`, `config-set`, `start`, `stop`, `restart`, `transport.set`, `status`). A manifest describes the configuration fields for the platform UI, and `set_config` persists changes into `hal::Storage`. The extra is enabled with `COGITOR_EXTRA_EXTENSIONS`.
+- **SPI display extra.** `display::Lcd` is an RGB565 panel driver for GC9A01 and ST7789 over `hal::Spi`/`hal::Gpio`: controller initialization, windowing and clipping, fills, bitmaps, pixels, 8×8 font text, batched transfer through a fixed buffer, RGB565 and Bayer dithering. `display::esp32::Esp32Lcd` is an ESP32 board wrapper that takes pins and controller from Kconfig/menuconfig. The extra is enabled with `COGITOR_EXTRA_DISPLAY`.
+- **Native build configuration.** For ESP-IDF the SDK ships the component set `ports/esp32/components/cogitor-*`; a new ESP-IDF project adds the `ports/esp32/components` directory through `EXTRA_COMPONENT_DIRS`, declares the `cogitor-*` components it needs in `REQUIRES`, and configures options with the standard `idf.py menuconfig` (the `Cogitor IoT SDK` menu from `Kconfig.projbuild`). For host/Linux/STM32 the same `COGITOR_*` set is used as ordinary CMake options: interactively via `ccmake`/`cmake-gui`, or through `CMakePresets.json` presets. No Python wrapper is needed.
+- **Flashing ESP32 with Secure Boot / Flash Encryption.** For an ESP32-S3 board already moved to Secure Boot v2 + Flash Encryption there is an optional `sdkconfig.defaults.secure` profile with a matching `partitions_secure.csv` partition table, plus the portable `tools/cogitor_flash_secure.py`: key-to-digest verification, RSA-PSS signing, signature verification and writing the application into the OTA partition with `--no-stub --encrypt`. Regular boards keep building and flashing with plain `idf.py flash`.
+- **Ports and integrations.** A deterministic host port for tests, a Linux port, STM32 (CMSIS, FreeRTOS, lwIP), an ESP-IDF component, and netbridge for the STM32/ESP32 network link.
+
+## Quick start
+
+Requires CMake 3.20+ and a C++20-capable compiler.
+
+```bash
+cmake -S . -B build/host -G Ninja
+cmake --build build/host
+ctest --test-dir build/host --output-on-failure
+```
+
+With the optional adapters, file systems and HTTP, WebSocket/SSE and OTA extras:
+
+```bash
+cmake -S . -B build/host -G Ninja \
+  -DCOGITOR_ADAPTER_ALICLOUD=ON \
+  -DCOGITOR_ADAPTER_THINGSBOARD=ON \
+  -DCOGITOR_EXTRA_HTTP=ON \
+  -DCOGITOR_EXTRA_WS=ON \
+  -DCOGITOR_EXTRA_OTA=ON \
+  -DCOGITOR_FS_LITTLEFS=ON \
+  -DCOGITOR_LITTLEFS_DIR=<path-to-littlefs> \
+  -DCOGITOR_FS_SPIFFS=ON \
+  -DCOGITOR_SPIFFS_DIR=<path-to-spiffs-src>
+cmake --build build/host
+ctest --test-dir build/host --output-on-failure
+```
+
+On Linux (Debian/Ubuntu/Raspberry Pi OS) the Linux port is added automatically when `CMAKE_SYSTEM_NAME=Linux`; the test executable is `cogitor_tests_linux`.
+
+Native selection of components and build options without Python scripts:
+
+```bash
+# Presets: host (tests), host-garland (tests + garland and display), stm32-h743 / stm32-f407
+cmake --list-presets
+cmake --preset host
+cmake --build --preset host
+ctest --preset host
+
+# Interactive terminal menu (or cmake-gui -S . -B build/host)
+ccmake -S . -B build/host
+```
+
+`CMakePresets.json` provides ready configurations for Windows/MinGW: `host`, `host-garland`, and the `stm32-h743`/`stm32-f407` cross builds (for STM32 set `COGITOR_STM32_CMSIS_INCLUDE_DIRS` before configuring; add `COGITOR_STM32_FREERTOS`, `COGITOR_STM32_LWIP_SOCKETS`, `COGITOR_MBEDTLS_*` when needed). On Linux the `ports/linux` port is attached automatically when `CMAKE_SYSTEM_NAME=Linux`; there use `ccmake`/`cmake-gui` or an explicit generator, for example `cmake -S . -B build/host -G Ninja`.
+
+### ESP-IDF: the `cogitor-*` components
+
+The SDK ships as a set of ESP-IDF components in `ports/esp32/components/`: `cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`. A new project is created the standard way (`idf.py create-project ...`), then its `CMakeLists.txt` adds the SDK component directory:
+
+```cmake
+set(COGITOR_SDK_DIR "<path-to-cogitor-iot-sdk>" CACHE PATH "Cogitor IoT SDK root")
+set(EXTRA_COMPONENT_DIRS "${COGITOR_SDK_DIR}/ports/esp32/components")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(my_device)
+```
+
+In `main/CMakeLists.txt` the project lists the components it needs in `REQUIRES` (for example `cogitor-core cogitor-iot cogitor-app cogitor-esp32`), and `main/` may hold its own `Kconfig.projbuild` with firmware options. Networking is taken over by the port as well: `hal::esp32::WifiSta` brings up the STA interface (`esp_netif`, event loop, automatic reconnection), and `hal::wait_link(link, timeout_ms)` waits for an IP address — the application never has to touch `esp_wifi` directly. Extra, subsystem and buffer selection happens in `idf.py menuconfig` under the `Cogitor IoT SDK` menu (`Extras and filesystems`, `Memory and buffers`, `LED strip and garland`, `SPI LCD display`); for the garland enable `CONFIG_COGITOR_EXTRA_GARLAND` and `CONFIG_COGITOR_EXTRA_EXTENSIONS`. A complete example of such a project is [`examples/cogitor-iot-garland`](examples/cogitor-iot-garland/README.md) (Russian): connecting to the IoT platform over MQTT/TLS and driving blinking strips (GPIO16 × 8 and GPIO17 × 8) from the platform through the `extension` RPC.
+
+### ESP32-S3 with Secure Boot / Flash Encryption
+
+Secure Boot is not required by the SDK: a regular board builds with `sdkconfig.defaults` and flashes through `idf.py flash`. If the board has already been moved to Secure Boot v2 + Flash Encryption and runs in Secure Download Mode, plain `idf.py flash` no longer works — you need a signed image written with `--encrypt`. The ready build profile and partition table live in `examples/netbridge/esp32/sdkconfig.defaults.secure` and `examples/netbridge/esp32/partitions_secure.csv` (16 MB flash, `ota_0`/`ota_1` partitions at offset `0x20000`, partition table at `0x10000`).
+
+Building the application for ESP32-S3 with this profile:
+
+```bash
+cd examples/netbridge/esp32
+idf.py -B ../../../build/esp32-secure \
+  -D COGITOR_NETBRIDGE_DIR=<path-to-netbridge> \
+  -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.secure" \
+  set-target esp32s3
+idf.py -B ../../../build/esp32-secure build
+cd ../../..
+```
+
+The profile enables `CONFIG_SECURE_BOOT` and `CONFIG_SECURE_FLASH_ENC_ENABLED`, but it stores no keys and does not sign the image automatically: the build produces a normal `unsigned` app, and signing plus flashing are done by a separate tool:
+
+```bash
+python tools/cogitor_flash_secure.py \
+  --app build/esp32-secure/cogitor_netbridge_esp32_example.bin \
+  --key <private-key.pem> \
+  --key-digest <digest.bin> \
+  --partitions examples/netbridge/esp32/partitions_secure.csv \
+  --port <PORT>
+```
+
+Run the command from the ESP-IDF environment (then `IDF_PATH` and `IDF_PYTHON_ENV_PATH` are already set) or pass `--idf-path <IDF_PATH>` and `--python <IDF-python>`. The tool:
+
+- checks that the key matches the digest (`--key-digest`, recommended) and stops before signing on a mismatch;
+- signs the app with `espsecure.py sign_data --version 2` into `<app>-signed.bin` and verifies the signature with `verify_signature`;
+- writes the signed image into `ota_0` (`0x20000`) via `esptool.py --no-stub --encrypt` and performs a hard reset;
+- erases `otadata` before writing only when `--erase-otadata` is given, so that the bootloader selects `ota_0`; by default `otadata` is left untouched;
+- optionally erases the `nvs` partition before writing with `--erase-nvs` (this deletes saved configuration); this is needed, for example, when moving to an SDK image from a board whose previous firmware used NVS encryption with its own `nvs_key` — in that case pass `--erase-otadata --erase-nvs` (or flash into the active slot with `--partition ota_1`);
+- supports `--sign-only` and `--dry-run`, `--addr <hex>` for a manual address, and `--partition <name>` to select a different OTA slot from the table.
+
+The tool updates only the app partition and does **not** touch the bootloader or the partition table; updating those requires a separate signed procedure. The Secure Boot, Flash Encryption and Secure Download Mode eFuse bits are irreversible: **the board cannot be reset back to a normal unprotected mode**. Without a key matching the programmed digest the board will not accept a new image; losing both keys means UART reflashing is no longer possible. Private keys and digests are kept outside the repository and are never committed.
+
+## Documentation
+
+- [SDK architecture](docs/architecture.md) (Russian) — layers, CMake targets, execution model, protocols, adapters, the native HTTP/1.1 extra, the OTA extra, the WebSocket/SSE extra, LED garland, SPI display and the extension service, Kconfig/CMake configuration, motors, file systems and block devices, ports, netbridge, memory budget, security and testing.
+- [ESP-IDF example cogitor-iot-garland](examples/cogitor-iot-garland/README.md) (Russian) — connecting to the IoT platform, applet extensions and controlling the GPIO16/GPIO17 strips from the platform.
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `include/cogitor/core/` | `Loop`, `Result`, JSON, SHA-256, `StateMachine`, `function_ref`, fixed containers |
+| `include/cogitor/hal/` | Platform contracts: streams, datagrams, TLS/DTLS, storage, `BlockDevice`, GPIO/UART/SPI/I2C/PWM/Encoder/SDIO, system functions |
+| `include/cogitor/fs/` | `FileSystem` contract, `LittleFsVolume`, `SpiffsVolume`, `SdCardBlockDevice` |
+| `include/cogitor/proto/` | MQTT 5 and CoAP: types, codecs, clients |
+| `include/cogitor/iot/` | Channels, `Transport`, `Session`, `MqttTransport`, `CoapTransport` |
+| `include/cogitor/http/` | Optional extra: `Headers`, `Request`/`Response`, `BodyReader`, `Client`, `Server` |
+| `include/cogitor/ota/` | Optional extra: `Manifest`/`Url`, `Downloader`/`HttpDownloader`, `FirmwareTarget`/`BlockDeviceTarget`, `Updater` |
+| `include/cogitor/ws/` | Optional extra: handshake, `Connection`, `WebSocketClient`, `WebSocketServer`, RFC 6455 types |
+| `include/cogitor/sse/` | Optional extra: `Parser`, `Writer`, `Client`, `EventView` for `text/event-stream` |
+| `include/cogitor/extensions/` | Optional extra: `ExtensionService` — extension registry, manifests, persisted configuration and the `extension` RPC |
+| `include/cogitor/garland/` | Optional extra: `effects`, `config`, `LedStripService`, `GarlandService` and the garland JSON configuration |
+| `include/cogitor/display/` | Optional extra: RGB565 types and dithering, 8×8 font, `Lcd` driver for GC9A01/ST7789 |
+| `include/cogitor/motor/` | `Motor` interface, PID, `VelocityRamp`, motor drivers |
+| `include/cogitor/app/` | `Service`, `ServiceManager`, `IotService`, `MetricsService`, `MotorService` |
+| `include/cogitor/adapters/` | Optional AliCloud Alink and ThingsBoard adapters |
+| `src/` | Library target implementations, including `src/http/`, `src/ota/`, `src/ws/`, `src/sse/`, `src/garland/`, `src/extensions/`, `src/display/`, `src/fs/` and `src/fs/spiffs_config/` |
+| `ports/` | The `host`, `linux`, `stm32`, `esp32` ports (including `MemoryBlockDevice`, `FlashBlockDevice`, RMT WS2812, `Esp32Lcd` and the Wi-Fi STA `WifiSta`); the `cogitor-*` ESP-IDF components live in `ports/esp32/components/` together with `Kconfig.projbuild` for `idf.py menuconfig` |
+| `tools/` | `cogitor_flash_secure.py` — signing and encrypted app flashing for ESP32 boards with Secure Boot v2 + Flash Encryption |
+| `integrations/netbridge/` | netbridge integration for STM32 (CMake target) and ESP32 (ESP-IDF component) |
+| `examples/cogitor-iot-garland/` | ESP-IDF example: MQTT/TLS to the IoT platform, the `iot`/`led`/`garland` extensions, blinking GPIO16/GPIO17 strips, configuration from the platform |
+| `examples/netbridge/` | STM32/ESP32 application examples with `NetbridgeExampleApp`, including `sdkconfig.defaults.secure` and `partitions_secure.csv` for ESP32-S3 |
+| `tests/` | Deterministic host tests (including `test_http`, `test_ota`, `test_ws`, `test_garland`, `test_extensions`, `test_display`, `test_metrics`) and Linux tests; `test_cogitor_flash_secure.py` covers the secure-flash tool without hardware |
+| `cmake/` | Template of the generated memory-budget header `config_generated.hpp` |
+| `CMakePresets.json` | The `host`, `host-garland`, `stm32-h743`, `stm32-f407` presets (Windows/MinGW) for native CMake configuration |
+
+## License
+
+The SDK is released under the MIT license — see [LICENSE](LICENSE).
