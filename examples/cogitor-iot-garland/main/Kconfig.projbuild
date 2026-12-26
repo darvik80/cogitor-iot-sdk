@@ -9,13 +9,52 @@ menu "Cogitor IoT garland example"
         default ""
 
     config COGITOR_GARLAND_MQTT_HOST
-        string "MQTT broker host"
+        string "Platform host"
         default "iot-mqtt.cogitor.dev"
+
+    choice COGITOR_GARLAND_TRANSPORT
+        prompt "Cogitor IoT transport"
+        default COGITOR_GARLAND_TRANSPORT_MQTT
+
+        config COGITOR_GARLAND_TRANSPORT_MQTT
+            bool "MQTT 5 over TCP/TLS"
+
+        config COGITOR_GARLAND_TRANSPORT_COAP
+            bool "CoAP over UDP"
+    endchoice
 
     config COGITOR_GARLAND_MQTT_PORT
         int "MQTT broker port"
+        depends on COGITOR_GARLAND_TRANSPORT_MQTT
         range 1 65535
         default 8883
+
+    config COGITOR_GARLAND_COAP_PLAIN_UDP
+        bool "Plain CoAP with ?token= instead of CoAPS/DTLS-PSK"
+        depends on COGITOR_GARLAND_TRANSPORT_COAP
+        default n
+        help
+            Sends the access token in the query string over UDP without any
+            transport security. Useful for a bench check; production devices
+            should keep CoAPS/DTLS-PSK, which needs
+            CONFIG_MBEDTLS_KEY_EXCHANGE_PSK (CONFIG_MBEDTLS_PSK_MODES only
+            unchecks the menu) and CONFIG_MBEDTLS_SSL_PROTO_DTLS.
+
+    config COGITOR_GARLAND_COAP_PORT
+        int "CoAP platform port"
+        depends on COGITOR_GARLAND_TRANSPORT_COAP
+        range 1 65535
+        default 5683 if COGITOR_GARLAND_COAP_PLAIN_UDP
+        default 5684
+
+    config COGITOR_GARLAND_COAP_HOST
+        string "CoAP platform host"
+        depends on COGITOR_GARLAND_TRANSPORT_COAP
+        default COGITOR_GARLAND_MQTT_HOST
+        help
+            Host the CoAP/CoAPS client connects to. Defaults to the platform host
+            above, so both transports can share iot-mqtt.cogitor.dev until a
+            dedicated CoAP endpoint exists.
 
     config COGITOR_GARLAND_PRODUCT_ID
         string "Cogitor product id"

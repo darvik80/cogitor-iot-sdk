@@ -9,26 +9,21 @@
 #include "cogitor/core/json.hpp"
 #include "cogitor/core/loop.hpp"
 #include "cogitor/hal/storage.hpp"
-#include "cogitor/hal/stream.hpp"
 #include "cogitor/iot/config.hpp"
-#include "cogitor/iot/mqtt_transport.hpp"
 #include "cogitor/iot/session.hpp"
-#include "cogitor/proto/mqtt/client.hpp"
+#include "cogitor/iot/transport.hpp"
 
 namespace cogitor_example {
 
-/// Shared business glue for the ESP32 and STM32 netbridge examples.
+/// Shared business glue for the ESP32 and STM32 netbridge examples. The caller
+/// owns the transport (MqttTransport over hal::Stream or CoapTransport over
+/// hal::Datagram), so both transports drive the same session and metrics.
 class NetbridgeExampleApp {
 public:
-    NetbridgeExampleApp(cogitor::Loop& loop, cogitor::hal::Stream& stream,
+    NetbridgeExampleApp(cogitor::iot::Transport& transport, cogitor::Loop& loop,
                         const cogitor::iot::DeviceConfig& cfg,
                         cogitor::hal::Storage& storage) noexcept
-        : loop_(loop),
-          client_(stream),
-          transport_(client_, cfg),
-          session_(transport_, cfg, storage),
-          iot_(session_, loop),
-          metrics_(session_, loop)
+        : session_(transport, cfg, storage), iot_(session_, loop), metrics_(session_, loop)
     {
     }
 
@@ -51,9 +46,6 @@ private:
         return ok ? 0 : 1;
     }
 
-    cogitor::Loop& loop_;
-    cogitor::mqtt::Client client_;
-    cogitor::iot::MqttTransport transport_;
     cogitor::iot::Session session_;
     cogitor::app::IotService iot_;
     cogitor::app::MetricsService metrics_;

@@ -8,14 +8,38 @@ menu "Cogitor netbridge example"
         string "Wi-Fi password"
         default ""
 
-    config COGITOR_EXAMPLE_MQTT_HOST
-        string "MQTT broker host"
+    choice COGITOR_EXAMPLE_TRANSPORT
+        prompt "Cogitor IoT transport"
+        default COGITOR_EXAMPLE_TRANSPORT_MQTT
+
+        config COGITOR_EXAMPLE_TRANSPORT_MQTT
+            bool "MQTT 5 over TCP"
+
+        config COGITOR_EXAMPLE_TRANSPORT_COAP
+            bool "CoAP over UDP"
+    endchoice
+
+    config COGITOR_EXAMPLE_COAP_PLAIN_UDP
+        bool "Plain CoAP with ?token= instead of CoAPS/DTLS-PSK"
+        depends on COGITOR_EXAMPLE_TRANSPORT_COAP
+        default n
+        help
+          Unsecured transport for a bench only; the access token travels in the
+          query string. Keep this off to use DTLS 1.2 with a PSK derived from the
+          access token, which needs CONFIG_MBEDTLS_KEY_EXCHANGE_PSK (in IDF
+          CONFIG_MBEDTLS_PSK_MODES alone only unchecks the menu) and
+          CONFIG_MBEDTLS_SSL_PROTO_DTLS (enabled by sdkconfig.defaults).
+
+    config COGITOR_EXAMPLE_HOST
+        string "Platform host"
         default ""
 
-    config COGITOR_EXAMPLE_MQTT_PORT
-        int "MQTT broker port"
+    config COGITOR_EXAMPLE_PORT
+        int "Platform port"
         range 1 65535
-        default 1883
+        default 1883 if COGITOR_EXAMPLE_TRANSPORT_MQTT
+        default 5683 if COGITOR_EXAMPLE_COAP_PLAIN_UDP
+        default 5684
 
     config COGITOR_EXAMPLE_PRODUCT_ID
         string "Cogitor product id"

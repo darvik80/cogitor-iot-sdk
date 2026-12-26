@@ -30,6 +30,10 @@ struct CoapTransportOptions {
     std::span<const uint8_t> psk;  ///< Empty: SHA-256(access_token) as 64 ASCII hex bytes
 
     uint16_t heartbeat_s = 60;
+    /// RFC 8323 empty-CON period. UDP NAT bindings expire far below the MQTT-style
+    /// heartbeat, and a stale binding silently swallows Observe notifications.
+    /// 0 disables keepalive.
+    uint16_t keepalive_s = 15;
     uint32_t connect_timeout_ms = 5000;
     uint16_t response_timeout_ms = 5000;
     uint16_t separate_response_timeout_ms = 15000;
@@ -118,6 +122,7 @@ private:
     uint32_t reconnect_delay_ms_ = 2000;
     uint32_t next_reconnect_at_ms_ = 0;
     uint32_t last_heartbeat_ms_ = 0;
+    uint32_t keepalive_at_ms_ = 0;
     uint32_t heartbeat_seq_ = 0;
 };
 

@@ -287,6 +287,7 @@ Status CoapTransport::connect_once() noexcept
     connected_ = true;
     reconnect_delay_armed_ = false;
     observe_retry_pending_ = false;
+    keepalive_at_ms_ = clock_() + static_cast<uint32_t>(opts_.keepalive_s) * 1000u;
     clear_observes();
     register_observes();
 
@@ -400,6 +401,11 @@ void CoapTransport::tick_transport(uint32_t now) noexcept
     if (period_ms > 0u && time_reached(now, last_heartbeat_ms_ + period_ms)) {
         send_heartbeat();
     }
+    const uint32_t ka_ms = static_cast<uint32_t>(opts_.keepalive_s) * 1000u;
+    if (ka_ms > 0u && time_reached(now, keepalive_at_ms_)) {
+        (void)coap_.ping();
+        keepalive_at_ms_ = now + ka_ms;
+    }
     if (observe_retry_pending_ && time_reached(now, observe_retry_at_ms_)) {
         observe_retry_pending_ = false;
         register_observes();
@@ -442,6 +448,13 @@ void CoapTransport::poll(uint32_t timeout_ms) noexcept
     }
     if (observe_retry_pending_) {
         const uint32_t left = time_until(now, observe_retry_at_ms_);
+        if (left < wait) {
+            wait = left;
+        }
+    }
+    const uint32_t ka_ms = static_cast<uint32_t>(opts_.keepalive_s) * 1000u;
+    if (ka_ms > 0u) {
+        const uint32_t left = time_until(now, keepalive_at_ms_);
         if (left < wait) {
             wait = left;
         }

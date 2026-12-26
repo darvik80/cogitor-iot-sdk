@@ -15,27 +15,48 @@
 #include "cogitor/garland/led_strip_service.hpp"
 #include "cogitor/hal/esp32.hpp"
 #include "cogitor/hal/port.hpp"
-#include "cogitor/hal/tls.hpp"
 #include "cogitor/iot/config.hpp"
-#include "cogitor/iot/mqtt_transport.hpp"
 #include "cogitor/iot/session.hpp"
+#if CONFIG_COGITOR_GARLAND_TRANSPORT_COAP
+#include "cogitor/iot/coap_transport.hpp"
+#if !CONFIG_COGITOR_GARLAND_COAP_PLAIN_UDP &&                                       \
+    !(CONFIG_MBEDTLS_KEY_EXCHANGE_PSK && CONFIG_MBEDTLS_SSL_PROTO_DTLS)
+#error "CoAP/DTLS needs CONFIG_MBEDTLS_KEY_EXCHANGE_PSK and CONFIG_MBEDTLS_SSL_PROTO_DTLS"
+#endif
+#if !CONFIG_COGITOR_GARLAND_COAP_PLAIN_UDP
+#include "cogitor/hal/mbedtls_dtls.hpp"
+#endif
+#else
+#include "cogitor/hal/tls.hpp"
+#include "cogitor/iot/mqtt_transport.hpp"
 #include "cogitor/proto/mqtt/client.hpp"
+#endif
 #include "esp_log.h"
 #include "nvs_flash.h"
 
+#if !CONFIG_COGITOR_GARLAND_TRANSPORT_COAP
 extern "C" {
 // EMBED_TXTFILES "certs/cogitor_ca.pem" -> PEM in flash with trailing NUL.
 extern const uint8_t cogitor_ca_pem_start[] asm("_binary_cogitor_ca_pem_start");
 extern const uint8_t cogitor_ca_pem_end[] asm("_binary_cogitor_ca_pem_end");
 }
+#endif
 
 namespace {
 
 constexpr const char* kTag = "garland";
 
+#if CONFIG_COGITOR_GARLAND_TRANSPORT_COAP
+constexpr uint16_t kPlatformPort = CONFIG_COGITOR_GARLAND_COAP_PORT;
+constexpr const char* kPlatformHost = CONFIG_COGITOR_GARLAND_COAP_HOST;
+#else
+constexpr uint16_t kPlatformPort = CONFIG_COGITOR_GARLAND_MQTT_PORT;
+constexpr const char* kPlatformHost = CONFIG_COGITOR_GARLAND_MQTT_HOST;
+#endif
+
 constexpr cogitor::iot::DeviceConfig kDeviceConfig{
-    CONFIG_COGITOR_GARLAND_MQTT_HOST,
-    static_cast<uint16_t>(CONFIG_COGITOR_GARLAND_MQTT_PORT),
+    kPlatformHost,
+    kPlatformPort,
     CONFIG_COGITOR_GARLAND_PRODUCT_ID,
     CONFIG_COGITOR_GARLAND_DEVICE_ID,
     CONFIG_COGITOR_GARLAND_ACCESS_TOKEN,
@@ -141,6 +162,7 @@ extern "C" void app_main(void)
         ESP_LOGW(kTag, "wifi link is not up yet, session will retry");
     }
 
+#if !CONFIG_COGITOR_GARLAND_TRANSPORT_COAP
     static hal::esp32::TlsStream tls;
     size_t ca_len = static_cast<size_t>(cogitor_ca_pem_end - cogitor_ca_pem_start);
     if (ca_len > 0 && cogitor_ca_pem_start[ca_len - 1] == '\0') {
@@ -155,6 +177,7 @@ extern "C" void app_main(void)
         ESP_LOGE(kTag, "tls configure failed");
         return;
     }
+#endif
 
     static hal::esp32::NvsStorage storage;
     if (storage.init() != Status::Ok) {
@@ -163,8 +186,23 @@ extern "C" void app_main(void)
     }
 
     static Loop loop(hal::loop_hooks());
+#if CONFIG_COGITOR_GARLAND_TRANSPORT_COAP
+    static hal::esp32::UdpDatagram udp;
+    iot::CoapTransportOptions coap_opts{};
+    coap_opts.port = kDeviceConfig.port;
+  #if CONFIG_COGITOR_GARLAND_COAP_PLAIN_UDP
+    coap_opts.security = iot::CoapSecurity::PlainUdp;
+    ESP_LOGI(kTag, "transport: CoAP over plain UDP with token auth");
+    static iot::CoapTransport transport(udp, kDeviceConfig, coap_opts);
+  #else
+    static hal::mbedtls::DtlsDatagram dtls(udp);
+    ESP_LOGI(kTag, "transport: CoAPS over DTLS-PSK");
+    static iot::CoapTransport transport(dtls, kDeviceConfig, coap_opts);
+  #endif
+#else
     static mqtt::Client mqtt_client(tls);
     static iot::MqttTransport transport(mqtt_client, kDeviceConfig);
+#endif
     static iot::Session session(transport, kDeviceConfig, storage);
     app::IotServiceOptions iot_opts{};
     iot_opts.net_up = &net_up;
@@ -198,9 +236,15 @@ extern "C" void app_main(void)
         }
     }
 
+#if CONFIG_COGITOR_GARLAND_TRANSPORT_COAP
+    static const char* const kAvailableTransports[] = {"coap", nullptr};
+    constexpr const char* kActiveTransport = "coap";
+#else
     static const char* const kAvailableTransports[] = {"mqtt", nullptr};
+    constexpr const char* kActiveTransport = "mqtt";
+#endif
     extensions::ExtensionServiceOptions ext_opts{};
-    ext_opts.active_transport = "mqtt";
+    ext_opts.active_transport = kActiveTransport;
     ext_opts.available_transports = kAvailableTransports;
     static extensions::ExtensionService ext(session, ext_opts);
 
@@ -259,8 +303,8 @@ extern "C" void app_main(void)
         return;
     }
 
-    ESP_LOGI(kTag, "cogitor garland ready: broker=%s:%d product=%s device=%s",
-             CONFIG_COGITOR_GARLAND_MQTT_HOST, CONFIG_COGITOR_GARLAND_MQTT_PORT,
+    ESP_LOGI(kTag, "cogitor garland ready: endpoint=%s:%d product=%s device=%s",
+             kPlatformHost, static_cast<int>(kDeviceConfig.port),
              CONFIG_COGITOR_GARLAND_PRODUCT_ID, CONFIG_COGITOR_GARLAND_DEVICE_ID);
     loop.run();
 }

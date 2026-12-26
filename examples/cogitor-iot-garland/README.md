@@ -24,10 +24,13 @@ idf.py menuconfig
 В `menuconfig` заполните раздел `Cogitor IoT garland example`:
 
 - `Wi-Fi SSID` и `Wi-Fi password`;
-- `MQTT broker host` (по умолчанию `iot-mqtt.cogitor.dev`) и `MQTT broker port` (по умолчанию `8883`);
+- `Platform host` (по умолчанию `iot-mqtt.cogitor.dev`) и `MQTT broker port` (по умолчанию `8883`);
+- для CoAP отдельные `CoAP platform host` (по умолчанию повторяет `Platform host`) и `CoAP platform port` (`5683` для plain UDP, `5684` для CoAPS/DTLS-PSK);
 - `Cogitor product id`, `Cogitor device id`, `Cogitor device access token`.
 
 Параметры расширений и буферов находятся в разделе `Cogitor IoT SDK`: `Extras and filesystems` (гирлянда, дисплей, HTTP/OTA/WS, extensions), `Memory and buffers`, `LED strip and garland`, `SPI LCD display`.
+
+CoAP-транспорт держит UDP/DTLS-ассоциацию живым CoAP ping (`CoapTransportOptions::keepalive_s`, по умолчанию 15 с): NAT-binding и ассоциация протухают быстрее heartbeat, а на мёртвой ассоциации downlink-уведомления (RPC, desired-атрибуты, OTA) теряются без ошибки.
 
 ```bash
 idf.py build

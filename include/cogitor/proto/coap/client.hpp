@@ -73,6 +73,10 @@ public:
     void unobserve(uint16_t handle) noexcept;
     bool has_observe(std::string_view path) const noexcept;
 
+    /// RFC 8323 empty CON (CoAP ping). Exercises the transport without a resource;
+    /// the peer's RST is discarded.
+    Status ping() noexcept;
+
     void poll(uint32_t timeout_ms) noexcept;
     void tick() noexcept;
     void reset() noexcept;

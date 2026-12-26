@@ -168,7 +168,7 @@ python tools/cogitor_flash_secure.py \
 | `tools/` | `cogitor_flash_secure.py` — подпись и шифрованная прошивка app для плат ESP32 Secure Boot v2 + Flash Encryption |
 | `integrations/netbridge/` | Интеграция netbridge для STM32 (CMake-цель) и ESP32 (ESP-IDF компонент) |
 | `examples/cogitor-iot-garland/` | ESP-IDF-пример: MQTT/TLS к IoT-платформе, расширения `iot`/`led`/`garland`, мигающие ленты GPIO16/GPIO17, конфигурация из платформы |
-| `examples/netbridge/` | Примеры приложений STM32/ESP32 с `NetbridgeExampleApp`, включая `sdkconfig.defaults.secure` и `partitions_secure.csv` для ESP32-S3 |
+| `examples/netbridge/` | Примеры приложений STM32/ESP32 с `NetbridgeExampleApp` и выбором IoT-транспорта (`CONFIG_COGITOR_EXAMPLE_TRANSPORT_MQTT`/`_COAP`, для CoAP — DTLS-PSK или plain UDP), включая `sdkconfig.defaults.secure` и `partitions_secure.csv` для ESP32-S3 |
 | `tests/` | Детерминированные host-тесты (включая `test_http`, `test_ota`, `test_ws`, `test_garland`, `test_extensions`, `test_display`, `test_metrics`) и Linux-тесты; `test_cogitor_flash_secure.py` проверяет secure-flash инструмент без оборудования |
 | `cmake/` | Шаблон сгенерированного заголовка бюджета памяти `config_generated.hpp` |
 | `CMakePresets.json` | Пресеты `host`, `host-garland`, `stm32-h743`, `stm32-f407` (Windows/MinGW) для нативной настройки CMake |

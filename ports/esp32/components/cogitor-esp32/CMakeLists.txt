@@ -15,7 +15,7 @@ set(_cogitor_port_srcs
     "../../src/sdio.cpp"
     "../../src/wifi_sta.cpp"
     "../../src/metrics.cpp")
-if(CONFIG_MBEDTLS_PSK_MODES AND CONFIG_MBEDTLS_SSL_PROTO_DTLS)
+if(CONFIG_MBEDTLS_KEY_EXCHANGE_PSK AND CONFIG_MBEDTLS_SSL_PROTO_DTLS)
     list(APPEND _cogitor_port_srcs "../../../common/mbedtls_dtls.cpp")
 endif()
 if(CONFIG_COGITOR_EXTRA_GARLAND)

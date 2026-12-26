@@ -290,6 +290,17 @@ Status DtlsDatagram::open(std::string_view host, uint16_t port, uint32_t timeout
     }
     mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
     mbedtls_ssl_conf_ciphersuites(&s->conf, ciphersuites());
+    bool suite_ready = false;
+    for (const int* suite = ciphersuites(); *suite != 0; ++suite) {
+        if (mbedtls_ssl_ciphersuite_from_id(*suite) != nullptr) {
+            suite_ready = true;
+            break;
+        }
+    }
+    if (!suite_ready) {
+        cleanup(s);
+        return Status::Unsupported;
+    }
     mbedtls_ssl_conf_rng(&s->conf, mbedtls_ctr_drbg_random, &s->ctr_drbg);
     rc = mbedtls_ssl_conf_psk(&s->conf, s->psk, s->psk_len, s->identity, s->identity_len);
     if (rc != 0) {

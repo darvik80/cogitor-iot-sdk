@@ -34,10 +34,13 @@
 #endif
 
 #include "cogitor/core/hex.hpp"
+#include "cogitor/core/json.hpp"
 #include "cogitor/core/sha256.hpp"
 #include "cogitor/hal/datagram.hpp"
 #include "cogitor/hal/dtls.hpp"
+#include "cogitor/hal/storage.hpp"
 #include "cogitor/iot/coap_transport.hpp"
+#include "cogitor/iot/session.hpp"
 #include "cogitor/proto/coap/client.hpp"
 #include "cogitor/proto/coap/codec.hpp"
 #include "cogitor/proto/coap/types.hpp"
@@ -1087,6 +1090,7 @@ void test_coap_transport_plain()
     opts.clock = &fake_clock;
     opts.epoch_clock = &fake_epoch;
     opts.heartbeat_s = 60;
+    opts.keepalive_s = 0;
     opts.reconnect_min_ms = 1000;
     opts.reconnect_max_ms = 4000;
     g_now = 0;
@@ -1259,6 +1263,202 @@ void test_coap_transport_plain()
     transport.stop();
     CHECK_EQ_INT(g_disconnected_calls, 1);
     CHECK(transport.send(Channel::Telemetry, "{}") == Status::Closed);
+}
+
+// NAT bindings expire well before the MQTT-style heartbeat, so the transport must
+// keep the association warm on its own: an empty CON every keepalive_s seconds.
+void test_coap_transport_keepalive()
+{
+    FakeDatagram link;
+    DeviceConfig cfg;
+    cfg.host = "127.0.0.1";
+    cfg.product_id = "prod";
+    cfg.device_id = "dev1";
+    cfg.access_token = "tok";
+    CoapTransportOptions opts;
+    opts.security = CoapSecurity::PlainUdp;
+    opts.clock = &fake_clock;
+    opts.epoch_clock = &fake_epoch;
+    opts.heartbeat_s = 0;
+    opts.keepalive_s = 5;
+    g_now = 0;
+    g_epoch = 0;
+
+    CoapTransport transport(link, cfg, opts);
+    CHECK(transport.start() == Status::Ok);
+    CHECK_EQ_INT(link.sent.size(), 4u);  // three observes plus the connect status
+
+    auto ping_count = [&]() {
+        size_t pings = 0;
+        for (const auto& raw : link.sent) {
+            const coap::Message m = decode_msg(raw);
+            if (m.code == coap::kEmpty && m.type == coap::Type::Con &&
+                m.payload_view().empty()) {
+                ++pings;
+            }
+        }
+        return pings;
+    };
+
+    link.sent.clear();
+    g_now = 4999;
+    transport.poll(0);
+    transport.poll(0);
+    CHECK_EQ_INT(ping_count(), 0u);
+
+    link.sent.clear();
+    g_now = 5000;
+    transport.poll(0);
+    CHECK_EQ_INT(ping_count(), 1u);
+
+    // A stall costs one period, not a burst of catch-up pings.
+    link.sent.clear();
+    g_now = 15000;
+    transport.poll(0);
+    CHECK_EQ_INT(ping_count(), 1u);
+
+    link.sent.clear();
+    g_now = 20000;
+    transport.poll(0);
+    CHECK_EQ_INT(ping_count(), 1u);
+
+    opts.keepalive_s = 0;
+    CoapTransport quiet(link, cfg, opts);
+    CHECK(quiet.start() == Status::Ok);
+    link.sent.clear();
+    g_now = 60000;
+    quiet.poll(0);
+    g_now = 120000;
+    quiet.poll(0);
+    CHECK_EQ_INT(ping_count(), 0u);
+}
+
+int g_sess_rpc_calls = 0;
+std::string g_sess_rpc_params;
+
+int sess_rpc_echo(std::string_view params, cogitor::JsonWriter& w)
+{
+    ++g_sess_rpc_calls;
+    g_sess_rpc_params.assign(params.data(), params.size());
+    w.raw(R"json({"echo":1})json");
+    return 0;
+}
+
+struct CoapFakeStorage final : cogitor::hal::Storage {
+    cogitor::Result<size_t> get(std::string_view, std::span<uint8_t>) override
+    {
+        return Status::NotFound;
+    }
+    Status set(std::string_view, std::span<const uint8_t>) override { return Status::Ok; }
+    Status erase(std::string_view) override { return Status::Ok; }
+    Status commit() override { return Status::Ok; }
+};
+
+// Full downlink round trip over the wire: an Observe notification on v1/r/cmd in
+// the exact platform shape must reach Session and be answered by a POST to
+// v1/r/res carrying the same request id, which is what closes the pending RPC.
+void test_coap_session_rpc_roundtrip()
+{
+    FakeDatagram link;
+    DeviceConfig cfg;
+    cfg.host = "127.0.0.1";
+    cfg.product_id = "prod";
+    cfg.device_id = "dev1";
+    cfg.access_token = "tok";
+    CoapTransportOptions opts;
+    opts.security = CoapSecurity::PlainUdp;
+    opts.clock = &fake_clock;
+    opts.epoch_clock = &fake_epoch;
+    opts.heartbeat_s = 3600;
+    opts.reconnect_min_ms = 1000;
+    opts.reconnect_max_ms = 4000;
+    g_now = 0;
+    g_epoch = 1704067200000ULL;
+
+    CoapTransport transport(link, cfg, opts);
+    CoapFakeStorage storage;
+    cogitor::iot::Session session(transport, cfg, storage);
+    CHECK(session.register_rpc("set_led", cogitor::fn<&sess_rpc_echo>()) == Status::Ok);
+    CHECK(session.start() == Status::Ok);
+    CHECK(session.online());
+    CHECK_EQ_INT(link.sent.size(), 4u);
+
+    const std::vector<uint8_t> rpc_obs = link.sent[0];
+    const coap::Message obs_req = decode_msg(rpc_obs);
+    CHECK(obs_req.path_view() == "v1/r/cmd");
+    for (int i = 0; i < 3; ++i) {
+        coap::Message a = make_response(link.sent[static_cast<size_t>(i)], coap::kContent, "{}");
+        a.has_observe = true;
+        a.observe = 1;
+        link.push_rx(encode_msg(a));
+    }
+    link.push_rx(encode_msg(make_response(link.sent[3], coap::kChanged, "")));
+    transport.poll(0);
+
+    uint32_t seq = 1;
+    auto push_note = [&](std::string_view body, coap::Type type) {
+        coap::Message n = make_response(rpc_obs, coap::kContent, body, type);
+        n.token_len = obs_req.token_len;
+        std::memcpy(n.token, obs_req.token, obs_req.token_len);
+        n.has_observe = true;
+        n.observe = ++seq;
+        n.has_content_format = true;
+        n.content_format = coap::kFormatJson;
+        link.push_rx(encode_msg(n));
+        transport.poll(0);
+    };
+
+    auto last_reply = [&]() {
+        std::string out;
+        for (const auto& raw : link.sent) {
+            const coap::Message m = decode_msg(raw);
+            if (m.code == coap::kPost && m.path_view() == "v1/r/res") {
+                out = payload_string(m.payload_view());
+            }
+        }
+        return out;
+    };
+
+    // Numeric id, as services.InvokeRPC publishes it.
+    g_sess_rpc_calls = 0;
+    g_sess_rpc_params.clear();
+    link.sent.clear();
+    push_note(R"json({"id":42,"method":"set_led","params":{"gpio":16,"length":8}})json",
+              coap::Type::Con);
+    CHECK_EQ_INT(g_sess_rpc_calls, 1);
+    CHECK(g_sess_rpc_params == R"json({"gpio":16,"length":8})json");
+    CHECK(last_reply() ==
+          R"json({"id":"42","code":0,"message":"ok","data":{"echo":1}})json");
+
+    // Quoted ids are accepted too.
+    link.sent.clear();
+    push_note(R"json({"id":"req-7","method":"set_led","params":{}})json", coap::Type::Non);
+    CHECK_EQ_INT(g_sess_rpc_calls, 2);
+    CHECK(last_reply() == R"json({"id":"req-7","code":0,"message":"ok","data":{"echo":1}})json");
+
+    // Unknown methods still answer, so the platform does not time out.
+    link.sent.clear();
+    push_note(R"json({"id":43,"method":"nope","params":{"a":1}})json", coap::Type::Non);
+    CHECK_EQ_INT(g_sess_rpc_calls, 2);
+    CHECK(last_reply() == R"json({"id":"43","code":404,"message":"unknown method"})json");
+
+    // A request without a usable id cannot be correlated: nothing is sent back.
+    link.sent.clear();
+    push_note(R"json({"method":"set_led","params":{}})json", coap::Type::Non);
+    CHECK_EQ_INT(g_sess_rpc_calls, 2);
+    CHECK(last_reply().empty());
+
+    // The reply is a confirmable POST: it must survive the loss of a datagram.
+    link.sent.clear();
+    push_note(R"json({"id":44,"method":"set_led","params":{}})json", coap::Type::Con);
+    bool saw_confirmable = false;
+    for (const auto& raw : link.sent) {
+        const coap::Message m = decode_msg(raw);
+        if (m.code == coap::kPost && m.path_view() == "v1/r/res") {
+            saw_confirmable = m.type == coap::Type::Con;
+        }
+    }
+    CHECK(saw_confirmable);
 }
 
 void test_coap_transport_security_and_queue()
@@ -1693,6 +1893,8 @@ void coap()
     test_coap_client_observe();
     test_coap_client_blockwise();
     test_coap_transport_plain();
+    test_coap_transport_keepalive();
+    test_coap_session_rpc_roundtrip();
     test_coap_transport_security_and_queue();
     test_coap_transport_reconnect_backoff();
     test_coap_udp_loopback();

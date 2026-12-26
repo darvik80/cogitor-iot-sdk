@@ -432,6 +432,15 @@ void Client::send_empty(Type type, uint16_t mid) noexcept
 void Client::send_ack(uint16_t mid) noexcept { send_empty(Type::Ack, mid); }
 void Client::send_rst(uint16_t mid) noexcept { send_empty(Type::Rst, mid); }
 
+Status Client::ping() noexcept
+{
+    if (link_ == nullptr || !link_->is_open()) {
+        return Status::Closed;
+    }
+    send_empty(Type::Con, next_mid());
+    return Status::Ok;
+}
+
 Status Client::request(uint8_t method, std::string_view path, std::string_view query,
                        std::span<const uint8_t> payload, uint16_t tag, bool urgent,
                        int content_format, int accept) noexcept
