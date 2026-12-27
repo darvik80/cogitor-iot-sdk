@@ -448,6 +448,21 @@ void Session::handle_ntp_response(std::string_view json) noexcept
     on_ntp_response(result);
 }
 
+bool Session::write_rpc_catalog(JsonWriter& w) noexcept
+{
+    if (!w.begin_array()) {
+        return false;
+    }
+    for (uint8_t i = 0; i < rpc_count_; ++i) {
+        if (!w.begin_object() || !w.key("method") ||
+            !w.string(std::string_view(rpc_[i].method, rpc_[i].method_len)) ||
+            !w.end_object()) {
+            return false;
+        }
+    }
+    return w.end_array();
+}
+
 void Session::handle_rpc_request(std::string_view json) noexcept
 {
     JsonReader rd(json);
@@ -490,7 +505,21 @@ void Session::handle_rpc_request(std::string_view json) noexcept
         }
     }
     if (found == nullptr) {
-        (void)respond_rpc(id.view(), 404, "unknown method");
+        // The platform's built-in method catalog. Handlers carry no parameter
+        // schema, so only names are advertised. An app-registered "rpc-list"
+        // handler shadows this and can report richer entries.
+        if (method != "rpc-list" && method != "rpc_list") {
+            (void)respond_rpc(id.view(), 404, "unknown method");
+            return;
+        }
+        JsonWriter catalog(std::span<char>(rpc_resp_buf_, sizeof(rpc_resp_buf_)));
+        const Result<size_t> done = write_rpc_catalog(catalog) ? catalog.finish()
+                                                              : Result<size_t>{Status::NoMem};
+        if (!done) {
+            (void)respond_rpc(id.view(), 500, "catalog too large");
+            return;
+        }
+        (void)respond_rpc(id.view(), 0, "ok", std::string_view(rpc_resp_buf_, done.value()));
         return;
     }
 

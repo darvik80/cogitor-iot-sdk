@@ -656,8 +656,61 @@ void test_incoming_rpc()
         tr.emit_message(iot::Channel::RpcRequest,
                         "{\"id\":\"r9\",\"method\":\"echo\",\"params\":{}}");
         CHECK_EQ_INT(obs.handler_calls, calls_before + 1);
+
+        // Built-in catalog lists handlers in registration order, alias included.
+        tr.send_status = Status::Ok;
+        const std::string catalog =
+            "[{\"method\":\"echo\"},{\"method\":\"fail\"},{\"method\":\"nodata\"},"
+            "{\"method\":\"open\"},{\"method\":\"overflow\"}]";
+        tr.emit_message(iot::Channel::RpcRequest,
+                        "{\"id\":\"c1\",\"method\":\"rpc-list\",\"params\":{}}");
+        CHECK(tr.sent.back().json == expected_rpc("c1", 0, "ok", catalog));
+        tr.emit_message(iot::Channel::RpcRequest, "{\"id\":\"c2\",\"method\":\"rpc_list\"}");
+        CHECK(tr.sent.back().json == expected_rpc("c2", 0, "ok", catalog));
+        CHECK_EQ_INT(obs.handler_calls, calls_before + 1);
+
+        // An app handler registered under the reserved name takes over the channel.
+        CHECK(s.register_rpc("rpc-list", fn<&rpc_echo>()) == Status::Ok);
+        tr.emit_message(iot::Channel::RpcRequest,
+                        "{\"id\":\"c3\",\"method\":\"rpc-list\",\"params\":{\"z\":1}}");
+        CHECK(tr.sent.back().json == expected_rpc("c3", 0, "ok", "{\"echo\":1}"));
+        CHECK_EQ_INT(obs.handler_calls, calls_before + 2);
     }
     g_sess = nullptr;
+}
+
+void test_rpc_catalog()
+{
+    FakeTransport tr;
+    FakeStorage st;
+    {
+        iot::Session s(tr, cfg(), st);
+        s.start();
+        tr.emit_message(iot::Channel::RpcRequest, "{\"id\":\"e1\",\"method\":\"rpc-list\"}");
+        CHECK_EQ_INT(tr.sent.size(), 1);
+        CHECK(tr.sent.back().json == expected_rpc("e1", 0, "ok", "[]"));
+    }
+    {
+        FakeTransport tr_full;
+        FakeStorage st_full;
+        iot::Session s(tr_full, cfg(), st_full);
+        std::string expected = "[";
+        for (int i = 0; i < COGITOR_IOT_MAX_RPC; ++i) {
+            const std::string name = i + 1 == COGITOR_IOT_MAX_RPC
+                                         ? std::string(COGITOR_IOT_RPC_METHOD_MAX, 'm')
+                                         : "m" + std::to_string(i);
+            CHECK(s.register_rpc(name, fn<&rpc_nodata>()) == Status::Ok);
+            if (i > 0) {
+                expected += ",";
+            }
+            expected += "{\"method\":\"" + name + "\"}";
+        }
+        expected += "]";
+        s.start();
+        tr_full.emit_message(iot::Channel::RpcRequest, "{\"id\":\"f1\",\"method\":\"rpc-list\"}");
+        CHECK_EQ_INT(tr_full.sent.size(), 1);
+        CHECK(tr_full.sent.back().json == expected_rpc("f1", 0, "ok", expected));
+    }
 }
 
 void test_ota()
@@ -770,6 +823,7 @@ void session()
     test_rpc_registration();
     test_incoming_attributes_and_ntp();
     test_incoming_rpc();
+    test_rpc_catalog();
     test_ota();
 }
 

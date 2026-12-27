@@ -52,6 +52,8 @@ public:
     Status ota_progress(std::string_view module, int step, std::string_view desc = {},
                         QoS qos = QoS::AtLeastOnce);
 
+    /// Registers a method handler; "rpc-list"/"rpc_list" are served internally
+    /// until an application takes the name over.
     Status register_rpc(std::string_view method, RpcHandler handler) noexcept;
 
     function_ref<void(std::string_view json)> on_attribute_update{};
@@ -73,6 +75,7 @@ private:
     void on_transport_disconnected() noexcept;
     void on_transport_message(Channel ch, std::string_view json) noexcept;
     void handle_rpc_request(std::string_view json) noexcept;
+    bool write_rpc_catalog(JsonWriter& w) noexcept;
     void handle_attr_response(std::string_view json) noexcept;
     void handle_ntp_response(std::string_view json) noexcept;
     uint32_t next_request_id() noexcept;
