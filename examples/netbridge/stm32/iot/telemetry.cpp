@@ -11,7 +11,13 @@ bool TelemetrySource::write(cogitor::JsonWriter& out) noexcept
 
     bool ok = out.key("freeHeap") && out.u64(t.heap_free) &&
               out.key("minFreeHeap") && out.u64(t.heap_min_free) &&
-              out.key("totalHeap") && out.u64(t.heap_total) &&
+              out.key("totalDram") && out.u64(t.dram_total) &&
+              out.key("freeDram") && out.u64(t.dram_free) &&
+              out.key("minFreeDram") && out.u64(t.dram_min_free) &&
+              out.key("ccmTotalBytes") && out.u64(t.ccm_total) &&
+              out.key("ccmUsedBytes") && out.u64(t.ccm_used) &&
+              out.key("storageTotalBytes") && out.u64(t.flash_total) &&
+              out.key("storageUsedBytes") && out.u64(t.flash_used) &&
               out.key("linkReady") && out.boolean(t.link_ready) &&
               out.key("linkBaud") && out.u64(t.link_baud) &&
               out.key("linkRxFrames") && out.u64(t.link_rx_frames) &&

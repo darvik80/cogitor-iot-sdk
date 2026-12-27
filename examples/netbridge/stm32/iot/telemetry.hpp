@@ -13,9 +13,15 @@ namespace cogitor_example {
 /// service, no port header and no board - the same frame is rendered in the
 /// desktop test suite.
 struct Telemetry {
-    uint32_t heap_free = 0;
-    uint32_t heap_min_free = 0;
-    uint32_t heap_total = 0;
+    uint32_t heap_free = 0;       ///< What `pvPortMalloc()` can serve right now.
+    uint32_t heap_min_free = 0;   ///< Lowest free bytes that pool ever had.
+    uint32_t dram_total = 0;      ///< User SRAM of the part, all banks.
+    uint32_t dram_free = 0;       ///< RAM no owner in this image claims.
+    uint32_t dram_min_free = 0;   ///< Lowest `dram_free` ever sampled.
+    uint32_t ccm_total = 0;       ///< DTCM size; the ccm* pair is separate because
+    uint32_t ccm_used = 0;        ///<     DMA cannot reach that region.
+    uint32_t flash_total = 0;     ///< Internal flash array, bytes - not RAM.
+    uint32_t flash_used = 0;      ///< What this image occupies of it.
     std::string_view wifi_ssid;   ///< Empty while the bridge has no association.
     std::string_view wifi_ip;     ///< Empty before DHCP.
     int32_t wifi_rssi = 0;        ///< dBm, meaningful only when associated.
@@ -32,10 +38,11 @@ struct Telemetry {
 /// Fills one snapshot; false means the node has nothing to report this cycle.
 using TelemetryProvider = bool (*)(Telemetry&) noexcept;
 
-/// Device metrics for `app::MetricsService`: heap watermarks from the FreeRTOS
-/// heap, the netlink state, and the radio report the bridge last sent. Key names
-/// follow the platform's metric schema (`freeHeap`, `wifiRssi`, ...) so a
-/// dashboard built for one example reads the other.
+/// Device metrics for `app::MetricsService`: the memory picture (what the allocator
+/// can serve and what the part has), the netlink state, and the radio report the
+/// bridge last sent. Key names follow the platform's metric schema (`freeHeap`,
+/// `totalDram`, `wifiRssi`, ...) so the dashboard built for the ESP32 example or for
+/// stm32-appcore reads this node too.
 class TelemetrySource final : public cogitor::hal::MetricsSource {
 public:
     explicit TelemetrySource(TelemetryProvider provider) noexcept
@@ -43,7 +50,7 @@ public:
     {
     }
 
-    /// Heap and link fields always; the Wi-Fi block only after an association,
+    /// Memory and link fields always; the Wi-Fi block only after an association,
     /// and within it `wifiIp`/`wifiSsid` only when the value is actually known.
     /// The link counters are kept while the link is down too: a line that never
     /// completes its handshake is exactly when their growth is the whole story.

@@ -226,11 +226,125 @@ extern "C" uint32_t board_min_heap(void)
     return static_cast<uint32_t>(xPortGetMinimumEverFreeHeapSize());
 }
 
-extern "C" uint32_t board_total_heap(void)
+/* ---- RAM of the chip ------------------------------------------------------ */
+
+/* Linker-provided symbols of STM32H743VI.ld, all at global scope on purpose: inside
+ * an anonymous namespace a block-scope `extern char x;` declares a *new* internal
+ * symbol, and the link fails with `undefined reference to (anonymous namespace)::x`.
+ * Their numeric address is the value the linker gave them. */
+extern "C" {
+extern char end;            /* start of the RAM reservation `_sbrk` walks up from */
+extern char __heap_end;     /* its ceiling */
+extern char __spare_base;   /* first byte no owner in the map claims */
+extern char __ram_size;
+extern char __ccmram_size;
+extern char _sccmram;
+extern char _eccmram;
+extern char __flash_origin;
+extern char __flash_size;
+extern char _config_flash_size;
+extern char _sidata;        /* load address of .data: everything the image costs flash */
+extern char _sdata;
+extern char _edata;
+}
+
+namespace {
+
+/* The D2 banks SRAM1/2/3 (0x30000000) and the D3 bank SRAM4 (0x38000000) are part
+ * of the 1 MB of SRAM this part has, and this image maps neither: reaching them
+ * needs a linker region plus RCC_AHB2ENR SRAM1/2/3EN (bit 29 of AHB4ENR for SRAM4,
+ * which the CMSIS revision in CI has no name for). They are therefore spare, which
+ * is what freeDram means - not what an allocator would serve. DTCM is the ccm* pair
+ * and ITCM is not data memory, so neither enters the count; the 4 KiB backup SRAM
+ * sits behind another power domain. Same accounting as stm32-appcore, whose card
+ * for this board reads totalDram 884736. */
+constexpr uint32_t kD2SramBytes = (128u + 128u + 32u) * 1024u;
+constexpr uint32_t kD3SramBytes = 64u * 1024u;
+
+uintptr_t linker_sym(const char& sym) noexcept
 {
-    /* The configured pool, not a runtime query: this kernel copy (V11.1.0) predates
-     * xPortGetTotalHeapSize(), and with heap_4 the size never changes anyway. */
-    return configTOTAL_HEAP_SIZE;
+    return reinterpret_cast<uintptr_t>(&sym);
+}
+
+/// Current top of the newlib heap, written by `_sbrk` below. The reservation it
+/// walks inside is deliberately small, so the unused part is a real number.
+uintptr_t g_newlib_break = linker_sym(end);
+
+volatile uint32_t g_min_free_dram = 0u;
+bool g_min_free_dram_set = false;
+
+uint32_t measure_free_dram()
+{
+    /* Above `__spare_base` the map has no owner: the ISR/main stack grows down from
+     * _estack, and while tasks run on the PSP the current MSP marks how far it got.
+     * Below it, the unused tail of the newlib reservation is still unwritten. */
+    const uintptr_t msp = static_cast<uintptr_t>(__get_MSP());
+    const uintptr_t spare_base = linker_sym(__spare_base);
+    const uintptr_t heap_end = linker_sym(__heap_end);
+
+    const uint32_t gap = msp > spare_base ? static_cast<uint32_t>(msp - spare_base) : 0u;
+    const uint32_t newlib = g_newlib_break < heap_end
+                              ? static_cast<uint32_t>(heap_end - g_newlib_break)
+                              : 0u;
+    /* The heap_4 pool is a .bss array, so the gap above does not include it; its
+     * free blocks are free RAM in the same sense the banks are. */
+    const uint32_t pool = static_cast<uint32_t>(xPortGetFreeHeapSize());
+    return kD2SramBytes + kD3SramBytes + gap + newlib + pool;
+}
+
+} // namespace
+
+extern "C" uint32_t board_total_dram(void)
+{
+    return static_cast<uint32_t>(linker_sym(__ram_size)) + kD2SramBytes + kD3SramBytes;
+}
+
+extern "C" uint32_t board_free_dram(void)
+{
+    const uint32_t free_now = measure_free_dram();
+    if (!g_min_free_dram_set || free_now < g_min_free_dram) {
+        g_min_free_dram = free_now;
+        g_min_free_dram_set = true;
+    }
+    return free_now;
+}
+
+extern "C" uint32_t board_min_free_dram(void)
+{
+    if (!g_min_free_dram_set) {
+        return board_free_dram();
+    }
+    return g_min_free_dram;
+}
+
+extern "C" uint32_t board_ccm_total(void)
+{
+    return static_cast<uint32_t>(linker_sym(__ccmram_size));
+}
+
+extern "C" uint32_t board_ccm_used(void)
+{
+    return static_cast<uint32_t>(linker_sym(_eccmram) - linker_sym(_sccmram));
+}
+
+/* ---- internal flash ------------------------------------------------------- */
+
+extern "C" uint32_t board_flash_total(void)
+{
+    /* The array is 2 MiB even though the last 128 KiB belongs to DeviceSecrets:
+     * reporting only the writable part would make two boards with different
+     * reservations look like different parts. */
+    return static_cast<uint32_t>(linker_sym(__flash_size)) +
+           static_cast<uint32_t>(linker_sym(_config_flash_size));
+}
+
+extern "C" uint32_t board_flash_used(void)
+{
+    /* Code and rodata run in place, so they count as used at their own length: that
+     * is everything up to where the .data image starts. The .data initializer is the
+     * only other flash cost - .bss and the stacks are RAM. */
+    return static_cast<uint32_t>(linker_sym(_sidata) - linker_sym(__flash_origin)) +
+           static_cast<uint32_t>(linker_sym(_edata) - linker_sym(_sdata));
 }
 
 /* ---- newlib / FreeRTOS failure paths -------------------------------------- */
@@ -242,14 +356,13 @@ extern "C" {
  * `new` fails at runtime instead of scribbling over the stack. */
 void* _sbrk(int incr)
 {
-    extern char end;
-    extern char __heap_end;
     static char* break_ptr = &end;
     char* const next = break_ptr + incr;
     if (next > &__heap_end) {
         return reinterpret_cast<void*>(-1);
     }
     break_ptr = next;
+    g_newlib_break = reinterpret_cast<uintptr_t>(break_ptr);
     return break_ptr - incr;
 }
 

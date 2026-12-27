@@ -26,7 +26,10 @@ which third-party sources to compile.
   task shape, pools, `MEMP_NUM_TCP_PCB_LISTEN`, type and byte-order glue.
 - `board/cogitor_mbedtls_config.h`, `board/mbedtls_port.cpp` — minimal legacy (non-PSA)
   mbedTLS 3.6: TLS 1.2, ECDHE-ECDSA + AES-GCM, X.509/PEM, ECP P-256, a 24 KiB static
-  memory pool, entropy from the hardware RNG. No date validation — the board's RTC is
+  memory pool in DTCM, entropy from the hardware RNG. The pool sits in tightly-coupled
+  memory the way stm32-appcore puts its TLS buffers: only the core touches it, and the EC
+  math walks it thousands of times per handshake, so the shared AXI bus would only make
+  that slower. No date validation — the board's RTC is
   not used, and the node gets wall time from the platform (`IotService`'s NTP offset).
 - `board/platform_ca.hpp` — the platform root PEM. Empty by default, which is the right
   repository default.
@@ -34,7 +37,7 @@ which third-party sources to compile.
   constructor loop. `FLASH` is capped at 1920 KiB, so the linker **cannot** place code over
   the `0x081E0000` sector (DeviceSecrets/FlashConfig).
 - `iot/telemetry.{hpp,cpp}` — the `hal::MetricsSource` handed to `app::MetricsService`:
-  memory, netlink and Wi-Fi. The source reads a snapshot from a plain struct through a
+  the part's RAM and flash, netlink and Wi-Fi. The source reads a snapshot from a plain struct through a
   function pointer, so it needs neither the services nor a board, which is why the
   frame is checked on the host.
 - `iot/identity.{hpp,cpp}` — the device attributes (`mcu`, `netlink`, `coreHz`,
@@ -78,8 +81,8 @@ cmake --build build/stm32-netbridge
 ```
 
 Outputs: `netbridge_stm32.elf`, `.bin`, `.hex`, `netbridge_stm32.map` and the section
-sizes. Current build for reference: ~85 KiB flash, ~139 KiB AXI SRAM, ~42 KiB DTCM
-(lwIP pools).
+sizes. Current build for reference: 243 KiB flash, 224 KiB AXI SRAM, 65 KiB DTCM (the
+lwIP `memp` pools and the crypto pool).
 
 The netlink defaults to USART3 (`NETLINK_TRANSPORT=uart`); for an SPI2 bridge pass
 `-DNETLINK_TRANSPORT=spi` (rate: `NETLINK_SPI_CLOCK_HZ`, which must match the bridge).
@@ -125,18 +128,50 @@ whatever `iot/telemetry.cpp` contributes.
 
 | Group | Keys |
 | --- | --- |
-| Memory | `freeHeap`, `minFreeHeap`, `totalHeap` |
+| Node RAM | `totalDram`, `freeDram`, `minFreeDram`, `ccmTotalBytes`, `ccmUsedBytes` |
+| Heap | `freeHeap`, `minFreeHeap` |
+| Flash | `storageTotalBytes`, `storageUsedBytes` |
 | Netlink | `linkReady`, `linkBaud`, `linkRxFrames`, `linkTxFrames`, `linkCrcErrors`, `linkOversize` |
 | Wi-Fi (after association) | `wifiConnected`, `wifiRssi`, `wifiChannel`, `wifiSsid`, `wifiIp` |
 
-The session counters (`connects`, `reconnects`, `connectFailures`, `disconnects`, `ntp*`,
-`uptimeMs`) are published by `app::IotService` in their own frame. The key names match the
-ones the ESP32 example already sends, so a single dashboard reads both nodes.
+The key names are the ones `hal::esp32::HeapMetrics` publishes in the ESP32 example (and
+the `totalDram`/`storage*` ones stm32-appcore publishes for this same board); the values
+come from this board's real memory map:
 
-Two things are missing on purpose: `largestFreeBlock`, because `heap_4` has no way to ask
-for the largest free block (ESP32's `heap_caps` does), and `bridgeHeapFree`/`bridgeHeapMin`,
-because querying the bridge blocks until it answers while `NetLink` belongs to the netlink
-task.
+- `totalDram` is the part's SRAM, not a pool size: 512 KiB AXI + 288 KiB of D2
+  (SRAM1/2/3) + 64 KiB of D3 (SRAM4) = 864 KiB. DTCM stays out of that sum and has its
+  own `ccm*` pair, because DMA cannot reach it and its pressure is a separate fact;
+  ITCM is not data memory at all. DTCM holds the lwIP `memp` pools — the linker pulls them
+  in by name through `memp_memory_*`/`memp_tab_*` — and the mbedTLS pool, while the `mem.c`
+  heap (32 KiB), the `heap_4` pool (64 KiB), the task stacks and the log ring stay in AXI,
+  because the DMA controllers cannot reach DTCM. So `ccmUsedBytes` counts the crypto pool as
+  stm32-appcore does, not lwIP alone.
+- `freeDram`/`minFreeDram` are measured, not declared: the AXI span nothing owns between
+  `__spare_base` and the current MSP, the tail of the newlib reservation between the
+  break and `__heap_end`, the free blocks of `heap_4`, and the banks the image does not
+  map. Those D2/D3 banks are clock-gated after reset and absent from `.ld`, so they are
+  "spare", not "allocatable" - the README keeps that difference in prose rather than
+  inventing a key name for it.
+- `freeHeap`/`minFreeHeap` remain the `pvPortMalloc()` ceiling: on a megabyte part this
+  is visibly the smaller number, and it should be, because the pool size is a build
+  choice (`configTOTAL_HEAP_SIZE`), not a property of the silicon.
+- `storageTotalBytes` is the whole flash array (1920 KiB for the image + 128 KiB of
+  CONFIG holding DeviceSecrets), `storageUsedBytes` is what the built image occupies of
+  it (text, rodata, the `.data` initializers) from linker symbols. `.bss` costs RAM, not
+  flash.
+
+The reservations come from `board/STM32H743VI.ld` (`__ram_size`, `__ccmram_size`,
+`__flash_size`, `_config_flash_size`, `__spare_base`) instead of a second copy of "128K"
+in C++ — otherwise a metric could drift away from the memory map silently.
+
+The session counters (`connects`, `reconnects`, `connectFailures`, `disconnects`, `ntp*`,
+`uptimeMs`) are published by `app::IotService` in their own frame.
+
+Three things are missing on purpose: `largestFreeBlock`/`largestFreeDramBlock`, because
+`heap_4` has no way to ask for the largest free block (ESP32's `heap_caps` does);
+`freePsram`/`minFreePsram`, because this board has no PSRAM (appcore's external SPI flash
+is storage, not RAM); and `bridgeHeapFree`/`bridgeHeapMin`, because querying the bridge
+blocks until it answers while `NetLink` belongs to the netlink task.
 
 `iot/identity.cpp` publishes the attributes — once per transition into `online` (the
 callback is installed before `bring_up()` and `app::IotService` chains it after its own

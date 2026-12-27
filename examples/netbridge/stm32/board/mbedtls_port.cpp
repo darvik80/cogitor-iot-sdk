@@ -16,10 +16,21 @@
 
 namespace {
 
+/* DTCM, not AXI: the pool only ever sees the core, and the EC math walks it
+ * thousands of times per handshake, so keeping it off the shared bus is the
+ * cheaper placement — the same one stm32-appcore gives its TLS buffers.
+ * `startup_h743.c` zeroes `_sccmram.._eccmram`, which is why a NOLOAD section is
+ * safe here. */
+#if defined(__arm__)
+#define TLS_POOL_IN_DTCM __attribute__((section(".ccmram")))
+#else
+#define TLS_POOL_IN_DTCM
+#endif
+
 /* Sized for the TLS 1.2 ECDHE-ECDSA handshake with 1 KiB records: input/output
  * buffers, the handshake flight list and the parsed peer chain. Measured against
  * the platform certificate, a rehandshake fits with room to spare. */
-alignas(8) uint8_t g_tls_pool[24u * 1024u];
+TLS_POOL_IN_DTCM alignas(8) uint8_t g_tls_pool[24u * 1024u];
 bool g_pool_ready = false;
 
 } // namespace

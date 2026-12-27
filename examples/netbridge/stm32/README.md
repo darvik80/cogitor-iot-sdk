@@ -25,15 +25,17 @@ CMake-проект — так же, как продуктовая прошивк
   форма задач tcpip, пулы, `MEMP_NUM_TCP_PCB_LISTEN`, склейка типов и байтный порядок.
 - `board/cogitor_mbedtls_config.h`, `board/mbedtls_port.cpp` — минимальный legacy (не PSA) mbedTLS
   3.6: TLS 1.2, ECDHE-ECDSA + AES-GCM, X.509/PEM, ECP P-256, статический пул памяти
-  24 КиБ, entropy из аппаратного RNG. Проверки даты нет — RTC на плате не используется,
+  24 КиБ в DTCM, entropy из аппаратного RNG. Пул лежит в tightly-coupled памяти, как у
+  stm32-appcore: его трогает только ядро, а EC-математика проходит по нему тысячи раз за
+  рукопожатие — на общей шине AXI это дороже. Проверки даты нет — RTC на плате не используется,
   а смещение по времени узел получает от платформы (NTP-оффсет в `IotService`).
 - `board/platform_ca.hpp` — PEM корня платформы. По умолчанию пуст, и это правильный
   дефолт для репозитория.
 - `board/startup_h743.c`, `board/STM32H743VI.ld` — таблица векторов, `.data`/`.bss`/`.ccmram`,
   вектор инициализации конструкторов. `FLASH` ограничен 1920 КиБ, поэтому обрамляющий
   линкер **не может** положить код поверх сектора `0x081E0000` (DeviceSecrets/FlashConfig).
-- `iot/telemetry.{hpp,cpp}` — `hal::MetricsSource` для `app::MetricsService`: память,
-  netlink и Wi-Fi. Источник принимает снимок из обычной структуры через указатель на
+- `iot/telemetry.{hpp,cpp}` — `hal::MetricsSource` для `app::MetricsService`: ОЗУ и
+  flash микросхемы, netlink и Wi-Fi. Источник принимает снимок из обычной структуры через указатель на
   функцию, поэтому ему не нужны ни сервисы, ни плата — кадр проверяется на хосте.
 - `iot/identity.{hpp,cpp}` — атрибуты устройства (`mcu`, `netlink`, `coreHz`,
   `httpPort`, `tls`). Переполнение — `NoMem`, а не усечённый документ: он заменил бы
@@ -76,7 +78,8 @@ cmake --build build/stm32-netbridge
 ```
 
 Получаются `netbridge_stm32.elf`, `.bin`, `.hex`, `netbridge_stm32.map` и размер секций.
-Ориентир текущей сборки: ~85 КиБ flash, ~139 КиБ AXI SRAM, ~42 КиБ DTCM (пулы lwIP).
+Ориентир текущей сборки: 243 КиБ flash, 224 КиБ AXI SRAM, 65 КиБ DTCM (пулы `memp` lwIP и
+crypto-пул).
 
 Netlink по умолчанию — USART3 (`NETLINK_TRANSPORT=uart`); для SPI2-моста передайте
 `-DNETLINK_TRANSPORT=spi` (частота — `NETLINK_SPI_CLOCK_HZ`, должна совпадать с настройкой
@@ -123,18 +126,46 @@ Netlink по умолчанию — USART3 (`NETLINK_TRANSPORT=uart`); для SP
 
 | Группа | Ключи |
 | --- | --- |
-| Память | `freeHeap`, `minFreeHeap`, `totalHeap` |
+| ОЗУ узла | `totalDram`, `freeDram`, `minFreeDram`, `ccmTotalBytes`, `ccmUsedBytes` |
+| Куча | `freeHeap`, `minFreeHeap` |
+| Flash | `storageTotalBytes`, `storageUsedBytes` |
 | Netlink | `linkReady`, `linkBaud`, `linkRxFrames`, `linkTxFrames`, `linkCrcErrors`, `linkOversize` |
 | Wi-Fi (после ассоциации) | `wifiConnected`, `wifiRssi`, `wifiChannel`, `wifiSsid`, `wifiIp` |
 
-Счётчики сессии (`connects`, `reconnects`, `connectFailures`, `disconnects`, `ntp*`,
-`uptimeMs`) публикует `app::IotService` отдельным кадром. Имена совпадают с теми, что
-уже отдаёт ESP32-демо, поэтому один дашборд читает оба узла.
+Имена — те же, что отдаёт `hal::esp32::HeapMetrics` в ESP32-демо (и `totalDram`/
+`storage*` у stm32-appcore), но значения считаются по реальной карте этой платы:
 
-Двух вещей нет, и это не забывчивость: `largestFreeBlock` — `heap_4` не умеет
-отдавать максимальный свободный блок (в отличие от `heap_caps` на ESP32), а
-`bridgeHeapFree`/`bridgeHeapMin` требуют запроса к мосту, который блокирует до ответа,
-тогда как `NetLink` принадлежит задаче netlink.
+- `totalDram` — ОЗУ микросхемы, а не размер пула: 512 KiB AXI + 288 KiB D2
+  (SRAM1/2/3) + 64 KiB D3 (SRAM4) = 864 KiB. DTCM в сумму не входит, у неё своя пара
+  `ccm*` — DMA её не видит, и её давление — отдельный факт. ITCM — не память данных.
+  В DTCM уходят пулы `memp` lwIP — линкер забирает их по именам `memp_memory_*`/`memp_tab_*` —
+  и пул mbedTLS; куча `mem.c` (32 КиБ), пул `heap_4` (64 КиБ), стеки задач и кольцо лога
+  остаются в AXI, потому что DMA в DTCM не достает. Поэтому `ccmUsedBytes` считает и
+  криптографию, как у stm32-appcore, а не только lwIP.
+- `freeDram`/`minFreeDram` измеряются, а не объявляются: незанятая часть AXI от
+  `__spare_base` до текущего MSP, остаток newlib-резерва между break и `__heap_end`,
+  свободные блоки `heap_4` и банки, которые образ не карту. Банки D2/D3 после сброса
+  загейтированы по тактам и в `.ld` не описаны — они «свободно», а не «аллоцируемо», и
+  README это различие держит в тексте, а не в названии ключа.
+- `freeHeap`/`minFreeHeap` — потолок `pvPortMalloc()`, то есть сколько реально даст
+  аллокатор. На плате с мегабайтом ОЗУ это заметно меньшее число, и это правильно:
+  размер пула — решение сборки (`configTOTAL_HEAP_SIZE`), а не характеристика кристалла.
+- `storageTotalBytes` — весь массив flash (1920 KiB образа + 128 KiB CONFIG под
+  DeviceSecrets), `storageUsedBytes` — что занимает собранный образ (текст, rodata,
+  инициализаторы `.data`) по линкер-символам. `.bss` во flash не считается.
+
+Резервы берутся из `board/STM32H743VI.ld` (`__ram_size`, `__ccmram_size`,
+`__flash_size`, `_config_flash_size`, `__spare_base`), а не из второй копии «128K» в
+C++ — иначе метрика могла бы разойтись с картой памяти молча.
+
+Счётчики сессии (`connects`, `reconnects`, `connectFailures`, `disconnects`, `ntp*`,
+`uptimeMs`) публикует `app::IotService` отдельным кадром.
+
+Трёх вещей нет, и это не забывчивость: `largestFreeBlock`/`largestFreeDramBlock` —
+`heap_4` не умеет отдавать максимальный свободный блок (в отличие от `heap_caps` на
+ESP32), `freePsram`/`minFreePsram` — на плате нет PSRAM (внешняя SPI flash у appcore —
+это хранилище, не ОЗУ), а `bridgeHeapFree`/`bridgeHeapMin` требуют запроса к мосту,
+который блокирует до ответа, тогда как `NetLink` принадлежит задаче netlink.
 
 Атрибуты устройства публикует `iot/identity.cpp` — один раз при каждом входе в
 `online` (колбэк ставится до `bring_up()`, `app::IotService` вызывает его после своих

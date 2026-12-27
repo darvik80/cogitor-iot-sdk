@@ -203,7 +203,13 @@ bool fill_telemetry(cogitor_example::Telemetry& t) noexcept
 {
     t.heap_free = board_free_heap();
     t.heap_min_free = board_min_heap();
-    t.heap_total = board_total_heap();
+    t.dram_total = board_total_dram();
+    t.dram_free = board_free_dram();
+    t.dram_min_free = board_min_free_dram();
+    t.ccm_total = board_ccm_total();
+    t.ccm_used = board_ccm_used();
+    t.flash_total = board_flash_total();
+    t.flash_used = board_flash_used();
 
     if (g_netbridge != nullptr) {
         t.link_ready = g_netbridge->ready();

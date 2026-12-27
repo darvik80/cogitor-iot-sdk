@@ -2,7 +2,7 @@
  *
  * The source is the only part of the firmware whose output the platform keeps, and
  * on a board there is no way to see a frame before it is published. Every branch is
- * driven from a plain snapshot here: heap and link keys always, the Wi-Fi block only
+ * driven from a plain snapshot here: memory and link keys always, the Wi-Fi block only
  * after an association, the optional strings only when known, and a provider that
  * declines the frame. */
 
@@ -73,7 +73,13 @@ Telemetry connected()
     Telemetry t;
     t.heap_free = 41943u;
     t.heap_min_free = 18124u;
-    t.heap_total = 131072u;
+    t.dram_total = 884736u;
+    t.dram_free = 621440u;
+    t.dram_min_free = 604160u;
+    t.ccm_total = 131072u;
+    t.ccm_used = 43008u;
+    t.flash_total = 2097152u;
+    t.flash_used = 346772u;
     t.link_baud = 5000000u;
     t.link_rx_frames = 12874u;
     t.link_tx_frames = 9231u;
@@ -104,11 +110,22 @@ void test_heap_and_link_always()
     bool flag = false;
     CHECK(r.find("freeHeap", raw) && JsonReader::as_i64(raw, n) && n == 41943);
     CHECK(r.find("minFreeHeap", raw) && JsonReader::as_i64(raw, n) && n == 18124);
-    CHECK(r.find("totalHeap", raw) && JsonReader::as_i64(raw, n) && n == 131072);
+    CHECK(r.find("totalDram", raw) && JsonReader::as_i64(raw, n) && n == 884736);
+    CHECK(r.find("freeDram", raw) && JsonReader::as_i64(raw, n) && n == 621440);
+    CHECK(r.find("minFreeDram", raw) && JsonReader::as_i64(raw, n) && n == 604160);
+    CHECK(r.find("ccmTotalBytes", raw) && JsonReader::as_i64(raw, n) && n == 131072);
+    CHECK(r.find("ccmUsedBytes", raw) && JsonReader::as_i64(raw, n) && n == 43008);
+    /* Flash is not RAM and the card must not blur them: the storage pair carries the
+     * array, the dram family carries the SRAM. */
+    CHECK(r.find("storageTotalBytes", raw) && JsonReader::as_i64(raw, n) && n == 2097152);
+    CHECK(r.find("storageUsedBytes", raw) && JsonReader::as_i64(raw, n) && n == 346772);
     CHECK(r.find("linkBaud", raw) && JsonReader::as_i64(raw, n) && n == 5000000);
     CHECK(r.find("linkRxFrames", raw) && JsonReader::as_i64(raw, n) && n == 12874);
     CHECK(r.find("linkTxFrames", raw) && JsonReader::as_i64(raw, n) && n == 9231);
     CHECK(r.find("linkReady", raw) && JsonReader::as_bool(raw, flag) && flag);
+    /* A pool size is not a memory specification for the part: `totalHeap` was read
+     * as one on the device card, so the frame must not grow it back. */
+    CHECK(!contains(f.json, "totalHeap"));
     CHECK(!r.find("wifiConnected", raw));
     CHECK(!r.find("wifiRssi", raw));
     CHECK(!r.find("wifiSsid", raw));
@@ -256,7 +273,13 @@ void test_frame_budget()
     g_snapshot = connected();
     g_snapshot.heap_free = 4294967295u;
     g_snapshot.heap_min_free = 4294967295u;
-    g_snapshot.heap_total = 4294967295u;
+    g_snapshot.dram_total = 4294967295u;
+    g_snapshot.dram_free = 4294967295u;
+    g_snapshot.dram_min_free = 4294967295u;
+    g_snapshot.ccm_total = 4294967295u;
+    g_snapshot.ccm_used = 4294967295u;
+    g_snapshot.flash_total = 4294967295u;
+    g_snapshot.flash_used = 4294967295u;
     g_snapshot.link_baud = 4294967295u;
     g_snapshot.link_rx_frames = 4294967295u;
     g_snapshot.link_tx_frames = 4294967295u;
@@ -266,7 +289,9 @@ void test_frame_budget()
     g_snapshot.wifi_ssid = std::string_view(g_ssid_32, 32u);
     g_snapshot.wifi_ip = "255.255.255.255";
 
-    alignas(4) char buf[512] = {};
+    /* Wider than the service's own frame, so the assertion measures the frame against
+     * kJsonBytes rather than against this buffer. */
+    alignas(4) char buf[1024] = {};
     TelemetrySource src{&provide};
     const Frame f = build(src, {buf, sizeof(buf)});
     CHECK(f.wrote);
