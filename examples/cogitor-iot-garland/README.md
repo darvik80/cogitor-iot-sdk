@@ -9,7 +9,7 @@
 - `main/Kconfig.projbuild` — меню `Cogitor IoT garland example`: Wi-Fi, адрес MQTT-брокера и учётные данные устройства.
 - `main/certs/cogitor_ca.pem` — публичный корневой сертификат платформы, встраивается в прошивку.
 - `main/main.cpp` — подъём Wi-Fi через `hal::esp32::WifiSta` и `hal::wait_link`, TLS, MQTT-транспорт, сессия, расширения `iot`/`led`/`garland`, старт сервисов.
-- `sdkconfig.defaults` — профиль сборки без Secure Boot; `sdkconfig.defaults.secure` + `partitions_secure.csv` — профиль для платы с Secure Boot v2 + Flash Encryption.
+- `sdkconfig.defaults` — профиль сборки без Secure Boot; `sdkconfig.defaults.secure` + `partitions_secure.csv` — профиль для платы с Secure Boot v2 + Flash Encryption; `sdkconfig.defaults.ota`, `sdkconfig.defaults.coap`, `sdkconfig.defaults.psram` и `sdkconfig.defaults.psram-bss` — дополнительные слои для OTA, CoAP и PSRAM.
 
 ## Сборка
 
@@ -28,13 +28,21 @@ idf.py menuconfig
 - для CoAP отдельные `CoAP platform host` (по умолчанию повторяет `Platform host`) и `CoAP platform port` (`5683` для plain UDP, `5684` для CoAPS/DTLS-PSK);
 - `Cogitor product id`, `Cogitor device id`, `Cogitor device access token`.
 
-Параметры расширений и буферов находятся в разделе `Cogitor IoT SDK`: `Extras and filesystems` (гирлянда, дисплей, HTTP/OTA/WS, extensions), `Memory and buffers`, `LED strip and garland`, `SPI LCD display`.
+Параметры расширений и буферов находятся в разделе `Cogitor IoT SDK`: `Extras and filesystems` (гирлянда, дисплей, HTTP/OTA/WS, extensions), `Memory and buffers` (в том числе `CONFIG_COGITOR_PREFER_PSRAM` и `CONFIG_COGITOR_PSRAM_BSS` при включённом `SPIRAM`), `LED strip and garland`, `SPI LCD display`.
 
 CoAP-транспорт держит UDP/DTLS-ассоциацию живым CoAP ping (`CoapTransportOptions::keepalive_s`, по умолчанию 15 с): NAT-binding и ассоциация протухают быстрее heartbeat, а на мёртвой ассоциации downlink-уведомления (RPC, desired-атрибуты, OTA) теряются без ошибки.
 
 Время на устройстве — из платформы: `IotService` синхронизируется через `v1/ntp` сразу после подключения и пересинхронизируется каждые 10 мин (`ntp_resync_ms`); базовые часы — монотонные `esp_timer`, RTC и LWIP SNTP не нужны. После первой синхронизации telemetry/log и CoAP heartbeat получают поле `ts` (в логе — `ntp synced: offset=...`).
 
 Версия прошивки берётся из `esp_app_get_description()` (в проекте задана `project(... VERSION 1.0.0)`) и отправляется на платформу при каждом подключении как OTA-версия: по ней платформа показывает `fw_version` и при наличии прошивки в каталоге продукта с другим номером запускает auto-OTA. Без `IotServiceOptions::fw_version` устройство версию не сообщает, и auto-OTA к нему не срабатывает.
+
+Приём OTA-заданий включается готовым профилем `sdkconfig.defaults.ota` (`CONFIG_COGITOR_EXTRA_HTTP` + `CONFIG_COGITOR_EXTRA_OTA`): `main.cpp` тогда поднимает `app::OtaService` с `ota::HttpDownloader` на отдельном `TlsStream` (только CA, без SNI-привязки: хост загрузки — публичный `PublicBaseURL` платформы, а не MQTT-хост) и целью `ota::esp32::EspOtaTarget` из порта `cogitor-esp32`, а после успешной установки сообщает версию, даёт `Session::poll(0)` отправить её и перезагружается в новый слот. Профиль требует таблицу разделов с двумя app-слотами (`partitions_secure.csv` их имеет; одиночный app-раздел из IDF-шаблона — нет, и `esp_ota_get_next_update_partition()` вернёт пустоту, поэтому задание упадёт с шагом `-3`).
+
+```bash
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota" idf.py build
+```
+
+Без профиля (`CONFIG_COGITOR_EXTRA_OTA=n`) `o/upd` приходит в `Session` и никем не читается, а задание на платформе остаётся незакрытым.
 
 ```bash
 idf.py build
@@ -50,6 +58,33 @@ SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.coap" idf.py set-targe
 Для платы с Secure Boot добавляется третьим слоем `sdkconfig.defaults.secure`.
 
 Файл `sdkconfig` создаётся локально и не коммитится; не храните в нём реальные токены в общих профилях.
+
+## PSRAM
+
+Готовые профили PSRAM не содержат учётных данных и накладываются поверх `sdkconfig.defaults` (при необходимости вместе с `.secure`, `.coap`, `.ota`). Модуль памяти задаётся профилем: ESP32-S3 N8R8/N16R8 — octal PSRAM (`CONFIG_SPIRAM_MODE_OCT=y`, как в профилях), N8R2 — quad (замените строку на `CONFIG_SPIRAM_MODE_QUAD=y` в локальном слое), без PSRAM — профиль не нужен.
+
+**Heap-размещение: `sdkconfig.defaults.psram`.**
+
+```bash
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.psram" idf.py set-target esp32s3
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.psram" idf.py build
+```
+
+Профиль включает `SPIRAM`, `SPIRAM_USE_CAPS_ALLOC`, `SPIRAM_IGNORE_NOTFOUND` (без PSRAM плата загрузится на внутренней RAM) и `CONFIG_COGITOR_PREFER_PSRAM=y`. Обычный `malloc` остаётся во внутренней RAM; в PSRAM идут только явные `hal::malloc_place(..., MemPlace::PreferPsram)`/`MemPlace::Psram` (например, буфер CA-сертификата в TLS-потоке ESP32) и вызовы приложения. Статические объекты примера остаются во внутренней RAM. `hal::esp32::HeapMetrics` дополнительно публикует `freeHeap`/`minFreeHeap`/`largestFreeBlock` (`MALLOC_CAP_8BIT`), `freeDram`/`minFreeDram`/`largestFreeDramBlock`/`totalDram` (`MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT`) и `freePsram`/`minFreePsram` (`MALLOC_CAP_SPIRAM`).
+
+**Статические объекты в PSRAM: `sdkconfig.defaults.psram-bss`.**
+
+```bash
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.psram-bss" idf.py set-target esp32s3
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.psram-bss" idf.py build
+```
+
+Профиль заменяет `.psram` (не накладывается на него): включает `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y` и `CONFIG_COGITOR_PSRAM_BSS=y`, поэтому макрос `COGITOR_PSRAM_BSS` в `main/main.cpp` раскрывается в `EXT_RAM_BSS_ATTR`. В `.ext_ram.bss` (адреса PSRAM) попадают статические `iot::Session`, `mqtt::Client`, `garland::GarlandService`, `garland::LedStripService` и CoAP-транспорт (`DtlsDatagram` + `CoapTransport` в DTLS-профиле или `CoapTransport` в plain-UDP); guard-переменные локальной статики остаются во внутренней `.bss`. ESP-IDF с `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` также автоматически переносит в PSRAM `.bss` lwIP, net80211, peer/pp и Bluedroid.
+
+Ограничения профиля `.psram-bss`:
+
+- `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` несовместима с `SPIRAM_IGNORE_NOTFOUND`: прошивка не загрузится на плате без PSRAM или с неверным режимом (quad/octal).
+- `.ext_ram.bss` обнуляется при старте, но на время записи flash (NVS, OTA) кэш PSRAM отключается: объекты в PSRAM нельзя трогать из ISR, DMA, RMT/LCD-передачи и во время записи NVS/OTA. Поэтому буферы DMA, RMT/LCD и данные, доступные из прерываний, остаются во внутренней RAM и не помечаются.
 
 ## Прошивка платы с Secure Boot
 

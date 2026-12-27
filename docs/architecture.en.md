@@ -56,7 +56,7 @@ flowchart TB
     end
 
     subgraph Service["Service level"]
-        App["app<br/>ServiceManager · IotService · MotorService"]
+        App["app<br/>ServiceManager · IotService · MotorService · OtaService"]
     end
 
     subgraph Domain["Domain and transport level"]
@@ -161,6 +161,8 @@ flowchart LR
 | `COGITOR_BUILD_TESTS` | `ON` | Build host tests and header self-sufficiency checks |
 | `COGITOR_PORT_HOST` | `ON` | Deterministic host port for tests and emulation |
 | `COGITOR_PORT_STM32` | `OFF` | Cross-build of the STM32 port |
+| `COGITOR_PREFER_PSRAM` | `OFF` | Prefer PSRAM/external RAM for opt-in allocations (`MemPlace::PreferPsram`) when it is present; on ESP32 mirrored by the Kconfig option `CONFIG_COGITOR_PREFER_PSRAM` |
+| `COGITOR_STM32_PSRAM_BSS` | `OFF` | On STM32 expand `COGITOR_PSRAM_BSS` to the `.psram` section attribute (mapping and zeroing the section are done by the application linker script and startup) |
 | `COGITOR_ENABLE_DTLS` | `OFF` | Enable DTLS-PSK via mbedTLS in the host/Linux ports |
 | `COGITOR_ADAPTER_ALICLOUD` | `OFF` | Build the Alink adapter |
 | `COGITOR_ADAPTER_THINGSBOARD` | `OFF` | Build the ThingsBoard adapter |
@@ -200,11 +202,11 @@ flowchart LR
 | `COGITOR_MBEDTLS_INCLUDE_DIRS` | empty | mbedTLS header directories when `COGITOR_ENABLE_DTLS=ON` |
 | `COGITOR_MBEDTLS_LIBRARIES` | empty | mbedTLS libraries to link |
 
-The core targets are statically linked into a predictable chain: `cogitor_app` depends on `cogitor_iot` (which in turn depends on `cogitor_mqtt`, `cogitor_coap`, `cogitor_hal`) and `cogitor_motor`. Adapters are added only when their options are explicitly enabled and link against `cogitor_iot`; they do not end up in the application core automatically.
+The core targets are statically linked into a predictable chain: `cogitor_app` depends on `cogitor_iot` (which in turn depends on `cogitor_mqtt`, `cogitor_coap`, `cogitor_hal`) and `cogitor_motor`, plus `cogitor_ota` when `COGITOR_EXTRA_OTA=ON`. Adapters are added only when their options are explicitly enabled and link against `cogitor_iot`; they do not end up in the application core automatically.
 
 The `cogitor_http` target (alias `cogitor::http`) is an independent optional extra: it builds when `COGITOR_EXTRA_HTTP=ON`, links only against `cogitor::hal`, and is not part of `cogitor_app`, `cogitor_iot`, or the adapters. The HTTP code requires no additional platform dependencies, so the target builds identically for host, Linux, and STM32 and is included in the ESP-IDF component by the `COGITOR_EXTRA_HTTP` option.
 
-The `cogitor_ota` target (alias `cogitor::ota`) builds when `COGITOR_EXTRA_OTA=ON`, links against `cogitor::hal`, and is not part of the application core. Its engine (`manifest`, `target`, `updater`) does not depend on HTTP; only when `COGITOR_EXTRA_HTTP=ON` does the target add `src/ota/http_downloader.cpp`, link against `cogitor::http`, and publish the `COGITOR_OTA_HAVE_HTTP=1` macro. The `cogitor/ota/ota.hpp` header conditionally includes `http_downloader.hpp` based on this macro.
+The `cogitor_ota` target (alias `cogitor::ota`) builds when `COGITOR_EXTRA_OTA=ON`, links against `cogitor::hal`, and is not part of the application core. Its engine (`manifest`, `target`, `updater`) does not depend on HTTP; only when `COGITOR_EXTRA_HTTP=ON` does the target add `src/ota/http_downloader.cpp`, link against `cogitor::http`, and publish the `COGITOR_OTA_HAVE_HTTP=1` macro. The `cogitor/ota/ota.hpp` header conditionally includes `http_downloader.hpp` based on this macro. With the same option, `cogitor_app` compiles `src/app/ota_service.cpp` and links `cogitor::ota`, so the session bridge is available to applications without a separate component.
 
 The `cogitor_ws` target (alias `cogitor::ws`) builds when `COGITOR_EXTRA_WS=ON`, links against `cogitor::http`, and is not part of the application core. It combines the `ws` implementation (RFC 6455 handshake, framing, client and server over HTTP upgrade) and `sse` (`text/event-stream`: parser, writer, blocking client). With `COGITOR_EXTRA_WS=ON` and `COGITOR_EXTRA_HTTP=OFF`, CMake configuration fails fatally, since the upgrade client and server use `http::Client`/`http::Server`.
 
@@ -214,7 +216,7 @@ No external configuration generator is needed to select components and options. 
 
 The `cogitor_fs` target always builds (it includes the platform-independent `SdCardBlockDevice`) and depends on `cogitor_hal`. The `LittleFsVolume` and `SpiffsVolume` backends are enabled by the `COGITOR_FS_LITTLEFS` and `COGITOR_FS_SPIFFS` options: in that case the C language is added to the build for the file system sources, and the `COGITOR_FS_HAVE_LITTLEFS`/`COGITOR_FS_HAVE_SPIFFS` macros are published for consumers. External sources are not copied into the repository; paths to them are passed through the CMake cache.
 
-For ESP32 the SDK is packaged as a set of ESP-IDF components `ports/esp32/components/cogitor-*` (`cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`). A new ESP-IDF project adds the `ports/esp32/components` directory via `EXTRA_COMPONENT_DIRS` and lists the needed `cogitor-*` components in the `REQUIRES` of its `main/CMakeLists.txt`; the component manager resolves transitive dependencies itself. The `cogitor-esp32` port sets `MBEDTLS_PSK_MAX_LEN=64` on the real mbedTLS targets, and `ports/common/mbedtls_dtls.cpp` is compiled only with `CONFIG_MBEDTLS_KEY_EXCHANGE_PSK` and `CONFIG_MBEDTLS_SSL_PROTO_DTLS`; in ESP-IDF `CONFIG_MBEDTLS_PSK_MODES` merely unchecks the PSK menu and defines no mbedTLS macro, so it cannot enable DTLS-PSK on its own. Parameters come from `CONFIG_COGITOR_*` (edited in `idf.py menuconfig`): `CONFIG_COGITOR_EXTRA_EXTENSIONS` (`ON`), `CONFIG_COGITOR_EXTRA_HTTP` (`ON`), `CONFIG_COGITOR_EXTRA_OTA` (`ON`), `CONFIG_COGITOR_EXTRA_WS` (`ON`, requires HTTP), `CONFIG_COGITOR_EXTRA_GARLAND` (`OFF`, adds the RMT implementation `led_strip.cpp`), `CONFIG_COGITOR_EXTRA_DISPLAY` (`OFF`, adds `esp32_lcd.cpp`), `CONFIG_COGITOR_FS_SPIFFS` (`ON`, default path `$ENV{IDF_PATH}/components/spiffs/spiffs/src`) and `CONFIG_COGITOR_FS_LITTLEFS` (`OFF`). `http_downloader.cpp` and `COGITOR_OTA_HAVE_HTTP=1` appear only when both HTTP and OTA are enabled. A ready-made example project is `examples/cogitor-iot-garland` (MQTT/TLS to the platform, the `iot`/`led`/`garland` extensions, GPIO16/GPIO17 strips, configuration from the platform).
+For ESP32 the SDK is packaged as a set of ESP-IDF components `ports/esp32/components/cogitor-*` (`cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`). A new ESP-IDF project adds the `ports/esp32/components` directory via `EXTRA_COMPONENT_DIRS` and lists the needed `cogitor-*` components in the `REQUIRES` of its `main/CMakeLists.txt`; the component manager resolves transitive dependencies itself. The `cogitor-esp32` port sets `MBEDTLS_PSK_MAX_LEN=64` on the real mbedTLS targets, and `ports/common/mbedtls_dtls.cpp` is compiled only with `CONFIG_MBEDTLS_KEY_EXCHANGE_PSK` and `CONFIG_MBEDTLS_SSL_PROTO_DTLS`; in ESP-IDF `CONFIG_MBEDTLS_PSK_MODES` merely unchecks the PSK menu and defines no mbedTLS macro, so it cannot enable DTLS-PSK on its own. Parameters come from `CONFIG_COGITOR_*` (edited in `idf.py menuconfig`): `CONFIG_COGITOR_EXTRA_EXTENSIONS` (`ON`), `CONFIG_COGITOR_EXTRA_HTTP` (`ON`), `CONFIG_COGITOR_EXTRA_OTA` (`ON`), `CONFIG_COGITOR_EXTRA_WS` (`ON`, requires HTTP), `CONFIG_COGITOR_EXTRA_GARLAND` (`OFF`, adds the RMT implementation `led_strip.cpp`), `CONFIG_COGITOR_EXTRA_DISPLAY` (`OFF`, adds `esp32_lcd.cpp`), `CONFIG_COGITOR_FS_SPIFFS` (`ON`, default path `$ENV{IDF_PATH}/components/spiffs/spiffs/src`), `CONFIG_COGITOR_FS_LITTLEFS` (`OFF`), `CONFIG_COGITOR_PREFER_PSRAM` (`OFF`, depends on `SPIRAM`) and `CONFIG_COGITOR_PSRAM_BSS` (`OFF`, depends on `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`). `http_downloader.cpp` and `COGITOR_OTA_HAVE_HTTP=1` appear only when both HTTP and OTA are enabled, and `cogitor-app` compiles `src/app/ota_service.cpp` with a `cogitor-ota` requirement when `CONFIG_COGITOR_EXTRA_OTA` is on. A ready-made example project is `examples/cogitor-iot-garland` (MQTT/TLS to the platform, the `iot`/`led`/`garland` extensions, GPIO16/GPIO17 strips, configuration from the platform).
 
 ## 4. Execution Model
 
@@ -332,7 +334,7 @@ Sources:
 
 | Source | Keys |
 | --- | --- |
-| `hal::esp32::HeapMetrics` | `freeHeap`, `minFreeHeap`, `largestFreeBlock`, `freePsram` |
+| `hal::esp32::HeapMetrics` | `freeHeap`, `minFreeHeap`, `largestFreeBlock` (`MALLOC_CAP_8BIT` heap); `freeDram`, `minFreeDram`, `largestFreeDramBlock`, `totalDram` (`MALLOC_CAP_INTERNAL\|MALLOC_CAP_8BIT`); `freePsram`, `minFreePsram` (`MALLOC_CAP_SPIRAM`) |
 | `hal::esp32::WifiSta` | `wifiConnected`; when associated — `wifiRssi`, `wifiChannel`, `wifiSsid`; `wifiIp` when an address is present |
 | `app::NetbridgeMetrics` | `linkReady`, `linkBaud`; when the bridge is associated — `wifiRssiDbm`, `wifiChannel`, `wifiSsid`; from the `Stats` response — `bridgeHeapFree`, `bridgeHeapMin`, `linkCrcErrors`, `linkOversize`, `linkRxFrames` |
 
@@ -636,9 +638,9 @@ Processing details:
 
 ## 8. OTA Update (Optional Extra)
 
-`ota` is an optional extra implementing the Cogitor IoT OTA contract on top of `hal::BlockDevice` and an abstract `Downloader`. The engine (`manifest`, `target`, `updater`) does not depend on HTTP and is part of the `cogitor_ota` target; the HTTP downloader `HttpDownloader` is added to it only when `COGITOR_EXTRA_HTTP=ON`, with the public macro `COGITOR_OTA_HAVE_HTTP=1`. The `cogitor/ota/ota.hpp` header pulls in all components, including `http_downloader.hpp` when the macro is present.
+`ota` is an optional extra implementing the Cogitor IoT OTA contract on top of `hal::BlockDevice` and an abstract `Downloader`. The engine (`manifest`, `target`, `updater`) does not depend on HTTP and is part of the `cogitor_ota` target; the HTTP downloader `HttpDownloader` is added to it only when `COGITOR_EXTRA_HTTP=ON`, with the public macro `COGITOR_OTA_HAVE_HTTP=1`. The `cogitor/ota/ota.hpp` header pulls in all components, including `http_downloader.hpp` when the macro is present. `esp32::EspOtaTarget` belongs to the ESP-IDF port rather than to this extra: it is compiled into `cogitor-esp32` when `CONFIG_COGITOR_EXTRA_OTA` is set.
 
-Protocol connectivity is provided by `iot::Session`: the uplink methods `ota_version()`, `ota_query()`, `ota_progress()` publish `o/ver`, `o/q`, `o/p`, while the `on_ota_update` and `on_ota_cancel` callbacks receive `o/upd` and `o/can`. Application code passes the manifest JSON to `ota::Updater`, translates `o/can` into a cancellation poll, and sends progress reports back through `ota_progress()`.
+Protocol connectivity is provided by `iot::Session`: the uplink methods `ota_version()`, `ota_query()`, `ota_progress()` publish `o/ver`, `o/q`, `o/p`, while the `on_ota_update` and `on_ota_cancel` callbacks receive `o/upd` and `o/can`. `app::OtaService` is the bridge between the two: it owns those callbacks, parses the manifest on the transport callback, installs it later on the loop thread through `ota::Updater`, forwards progress into `ota_progress()` and reports the installed version with `ota_version()`.
 
 ```mermaid
 flowchart TB
@@ -646,6 +648,10 @@ flowchart TB
         Update["Session::on_ota_update<br/>o/upd JSON"]
         Cancel["Session::on_ota_cancel<br/>o/can"]
         Progress["Session::ota_progress<br/>o/p"]
+        Version["Session::ota_version<br/>o/ver"]
+    end
+    subgraph Bridge["cogitor_app"]
+        Svc["app::OtaService<br/>queue on Loop · skip · cancel · report"]
     end
     subgraph Engine["cogitor_ota"]
         Manifest["parse_manifest · parse_url<br/>Manifest · Url"]
@@ -654,8 +660,9 @@ flowchart TB
         HttpDl["HttpDownloader<br/>if COGITOR_EXTRA_HTTP"]
         Target["FirmwareTarget<br/>interface"]
         BlockTarget["BlockDeviceTarget<br/>erase → program → sync"]
+        EspTarget["esp32::EspOtaTarget<br/>esp_ota_write → set_boot_partition"]
     end
-    Update --> Manifest --> Updater
+    Update --> Svc --> Manifest --> Updater
     Updater --> Downloader
     Downloader -.-> HttpDl
     HttpDl --> Http["http::Client"]
@@ -663,8 +670,12 @@ flowchart TB
     Updater --> Target
     Target -.-> BlockTarget
     BlockTarget --> Dev["hal::BlockDevice"]
-    Cancel -.-> Updater
-    Updater --> Progress
+    Target -.-> EspTarget
+    EspTarget --> OtaApi["esp_ota_* · otadata"]
+    Cancel -.-> Svc
+    Svc --> Progress
+    Svc --> Version
+    Updater -.->|progress · cancel poll| Svc
 ```
 
 | Component | Purpose |
@@ -675,7 +686,9 @@ flowchart TB
 | `HttpDownloader` | `Downloader` on top of `http::Client`: GET, `Host` with IPv6 brackets and port, `200 OK` only, no redirects |
 | `FirmwareTarget` | Image destination contract: `begin(expected_size)`, `write(bytes)`, `finish()`, `abort()` |
 | `BlockDeviceTarget` | Sequential writing to an aligned region of a `hal::BlockDevice`: erasing each affected block before the first write, size validation and `sync()` |
+| `esp32::EspOtaTarget` | `FirmwareTarget` over `esp_ota_*` in the `cogitor-esp32` port: IDF picks the slot and the commit changes the boot partition |
 | `Updater`, `UpdaterOptions` | Synchronous `parse → begin → download → checksum → finish` pipeline with progress, cancellation, image limit and re-entrancy protection |
+| `app::OtaService` | Session bridge: owns `on_ota_update`/`on_ota_cancel`, queues the install on the `Loop`, forwards progress, skips the version the device already runs, pumps `Session::poll(0)` for cancellation and reports the installed version |
 
 ### 8.1 Manifest and URL
 
@@ -751,9 +764,52 @@ Progress follows the `o/p` contract: `0` — start, `1..99` — download, `101` 
 
 Cancellation is polled by a `function_ref<bool()>` callback at these points: before the start, after `begin`, before each chunk, and after the download completes before validation/commit. The progress and cancellation callbacks are cleared after completion or an error, so the `Updater` instance can be reused; meanwhile `busy` protects against a reentrant call from the progress callback.
 
-**Platform integration.** `Updater` contains no loader of the image into the running firmware and does not manage bank switching: `BlockDeviceTarget` writes a raw region of a `hal::BlockDevice`, and for ESP-IDF or a custom bootloader the platform implements `FirmwareTarget` on top of `esp_ota_*` or a dual-bank mechanism. `BlockDeviceTarget` should not be pointed at the partition the current firmware runs from without bootloader support for switching. The `force` field is parsed and stored, but the decision to apply it is made by the application.
+**Platform integration.** `Updater` contains no loader of the image into the running firmware and does not manage bank switching: `BlockDeviceTarget` writes a raw region of a `hal::BlockDevice` and on its own never changes the boot slot. It should not be pointed at the partition the current firmware runs from without bootloader support for switching. For a custom dual-bank bootloader the platform implements `FirmwareTarget` on top of it; for ESP-IDF the implementation already ships in the SDK as `ota::esp32::EspOtaTarget` (header `cogitor/ota/esp_ota_target.hpp`, source compiled into the `cogitor-esp32` component when `CONFIG_COGITOR_EXTRA_OTA` is set). `begin()` takes the next app slot through `esp_ota_get_next_update_partition()` and returns `NotFound` on a single-slot table, `write()` is `esp_ota_write()` with slot-overflow checking, `finish()` is `esp_ota_end()` with an exact-length check plus `esp_ota_set_boot_partition()`, and `abort()` is `esp_ota_abort()`. IDF picks the slot rather than the caller, so the target cannot be aimed at the running partition; the switch takes effect on the next reset, and without `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` the image is considered good immediately. The `force` field is parsed and stored, but the decision to apply it is made by the application — `app::OtaService` applies it as "install even if this version is already running".
 
 **Execution constraints.** `Updater` and `HttpDownloader` use no heap, exceptions, RTTI or threads; all buffers are fixed (`COGITOR_OTA_*`, `COGITOR_HTTP_*`). `install()` blocks the calling thread for the duration of the network operations, so it is run from a `core::Loop` task or a separate platform worker context, and a single `Updater`/`FirmwareTarget` must not be used from two places at once. Cancellation does not interrupt a blocking socket read instantly: it is checked as chunks arrive; read timeouts are set by `http::ClientOptions`.
+
+### 8.4 Session Bridge (`app::OtaService`)
+
+`app::OtaService` is the only OTA consumer in the SDK: without it `o/upd` and `o/can` arrive on `Session` and are dropped. It is built into `cogitor_app` when `COGITOR_EXTRA_OTA=ON` (the ESP-IDF component `cogitor-app` adds the source and the `cogitor-ota` requirement under `CONFIG_COGITOR_EXTRA_OTA`), takes a `Downloader`, a `FirmwareTarget` and `OtaServiceOptions`, and registers itself in `ServiceManager` after `IotService` so that it stops before the session is torn down.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant P as Platform
+    participant S as iot::Session
+    participant O as app::OtaService
+    participant L as core::Loop
+    participant U as ota::Updater
+
+    P-->>S: o/upd (manifest JSON)
+    S->>O: on_ota_update(json)
+    O->>O: parse_manifest (reject → step -1 "invalid OTA manifest")
+    O->>L: post(run_job)  (queue full → step -1)
+    L->>O: run_job
+    O->>O: current_version == manifest.version and not force?
+    O-->>S: ota_progress(101 "version already installed") + ota_version
+    O->>U: install(manifest, report, cancelled)
+    U-->>S: ota_progress 0 / 1..99 / 101
+    U->>O: cancelled()
+    O->>S: poll(0)
+    P-->>S: o/can ({"module":"main","reason":"..."})
+    S->>O: on_ota_cancel(json)
+    O-->>U: true → abort, target.abort(), step -4
+    U-->>O: Outcome::Completed
+    O-->>S: ota_version(version, module)
+    O->>O: on_installed(ctx) — typically a reboot that does not return
+```
+
+Behavior details:
+
+- **Deferral.** The transport callback only parses and stores the manifest, then posts the install, so a download never blocks packet processing. `pending()` reports a queued job, `installing()` reports an install in progress.
+- **Re-entrancy.** `ota::Updater` borrows the module name from the `Manifest` it is installing, so the running job keeps its slot. A manifest for a different version pushed while an install is running is refused with step `-1` (`ota busy`); a re-push of the running job is ignored, which matters because the platform flushes pending jobs on every reconnect. The refusal cannot be aimed at one job: the platform resolves `o/p` by device only (`UPDATE ota_jobs … WHERE device_pk=? AND status IN ('pending','running')`), so the `-1` also fails the job being installed — a false failure the later version report corrects, which is preferable to a job that reads as pending forever.
+- **Cancellation.** `Session::poll(0)` runs inside the cancellation callback — the only place the session is served while the loop is busy — so a cancel pushed during the download still lands. A cancel without a `module`, with an empty one, or with the module of the held job sets the cancellation flag; a job cancelled before its install starts is reported as step `-4` with `cancelled before install` and the image is not fetched.
+- **Version policy.** `OtaServiceOptions::current_version` should be the same string reported through `IotServiceOptions::fw_version`; a matching version is skipped unless the manifest sets `force`, and the skip still closes the job on the platform with step `101` plus an `o/ver` report instead of leaving the job running.
+- **Completion.** After `Outcome::Completed` the service reports `ota_version(job.version, job.module)` and only then calls `on_installed`, so the platform learns the version even when the hook reboots the device immediately.
+- **Callback ownership.** `start()` saves and overrides `Session::on_ota_update`/`on_ota_cancel`; `stop()` restores them. The loop must keep polling the session, which `IotService` does on its poll timer.
+
+`OtaService` performs no reboot and no image-slot bookkeeping of its own: those belong to the `FirmwareTarget` implementation and to `on_installed`.
 
 ## 9. WebSocket and SSE (Optional Extra)
 
@@ -1029,8 +1085,8 @@ flowchart LR
     HAL["hal::Stream / Datagram / Tls / Storage / BlockDevice / NetLink / Gpio / Uart / Spi / I2c / Pwm / Encoder / Sdio"]
     HOST["ports/host<br/>MemoryStorage · MemoryBlockDevice · FakeNetLink · FakeGpio/Uart/Spi/I2c<br/>TCP/UDP sockets · loop_hooks"]
     LINUX["ports/linux<br/>OS sockets · Storage · GPIO/UART/SPI/I2C/PWM/Encoder<br/>optional mbedTLS DTLS"]
-    STM32["ports/stm32<br/>CMSIS · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO<br/>SD card via SdCardBlockDevice · optional FreeRTOS / lwIP"]
-    ESP["ports/esp32<br/>NVS · FlashBlockDevice · lwIP · esp-tls · WifiSta · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO<br/>RMT WS2812 · Esp32Lcd"]
+    STM32["ports/stm32<br/>CMSIS · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO<br/>SD card via SdCardBlockDevice · MemArena external RAM<br/>optional FreeRTOS / lwIP"]
+    ESP["ports/esp32<br/>NVS · FlashBlockDevice · lwIP · esp-tls · WifiSta · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO<br/>RMT WS2812 · Esp32Lcd · PSRAM via heap_caps"]
     HOST -.-> HAL
     LINUX -.-> HAL
     STM32 -.-> HAL
@@ -1041,10 +1097,10 @@ Bringing up the network interface is part of the HAL as well: `hal::NetLink` des
 
 | Port | Integration | Features |
 | --- | --- | --- |
-| `host` | `COGITOR_PORT_HOST=ON` (default) | Deterministic GPIO/UART/SPI/I2C fakes, `FakeNetLink`, `MemoryStorage` and `MemoryBlockDevice` (with error injection), POSIX sockets for TCP/UDP, `loop_hooks`; the basis of the host tests |
-| `linux` | Automatically when `CMAKE_SYSTEM_NAME=Linux` | Real sockets and system drivers for Debian/Ubuntu/Raspberry Pi OS; DTLS through `common/mbedtls_dtls.cpp` when `COGITOR_ENABLE_DTLS=ON`; the SD card and the file systems are available through the shared `cogitor_fs` |
-| `stm32` | `COGITOR_PORT_STM32=ON` | ARM GNU Toolchain, CMSIS, STM32H743 (Cortex-M7, `fpv5-d16`) and STM32F407 (Cortex-M4, `fpv4-sp-d16`); optionally FreeRTOS and lwIP sockets; UART/SPI/PWM/Encoder/SDIO and others; the SD card is attached as `SdCardBlockDevice` on top of `hal::Sdio` |
-| `esp32` | ESP-IDF components `ports/esp32/components/cogitor-*` (the port is `cogitor-esp32`) | `NvsStorage` with keys mapped to 15-character NVS keys, `FlashBlockDevice` on top of `esp_partition`, lwIP TCP/UDP, `esp-tls` (CA or PSK), Wi-Fi STA (`WifiSta` on top of `esp_netif`/`esp_wifi`, automatic reconnection, waiting for the IP through `hal::wait_link`), GPIO/UART/SPI/I2C/PWM/Encoder/SDIO; `idf.py menuconfig` selects `CONFIG_COGITOR_EXTRA_EXTENSIONS` (`ON`), `CONFIG_COGITOR_EXTRA_HTTP` (`ON`), `CONFIG_COGITOR_EXTRA_OTA` (`ON`), `CONFIG_COGITOR_EXTRA_WS` (`ON`), `CONFIG_COGITOR_EXTRA_GARLAND` (`OFF`, RMT WS2812), `CONFIG_COGITOR_EXTRA_DISPLAY` (`OFF`, GC9A01/ST7789 through `Esp32Lcd`), `CONFIG_COGITOR_FS_SPIFFS` (`ON` by default) and `CONFIG_COGITOR_FS_LITTLEFS` (`OFF`) |
+| `host` | `COGITOR_PORT_HOST=ON` (default) | Deterministic GPIO/UART/SPI/I2C fakes, `FakeNetLink`, `MemoryStorage` and `MemoryBlockDevice` (with error injection), POSIX sockets for TCP/UDP, `loop_hooks`, `fake_psram_enable`/`disable`/`prefer`/`prefer_reset` (simulated PSRAM region and opt-in for tests); the basis of the host tests |
+| `linux` | Automatically when `CMAKE_SYSTEM_NAME=Linux` | Real sockets and system drivers for Debian/Ubuntu/Raspberry Pi OS; DTLS through `common/mbedtls_dtls.cpp` when `COGITOR_ENABLE_DTLS=ON`; the SD card and the file systems are available through the shared `cogitor_fs`; no PSRAM (`PreferPsram`/`Internal` allocations go to `std::malloc`, `Psram` returns `nullptr`) |
+| `stm32` | `COGITOR_PORT_STM32=ON` | ARM GNU Toolchain, CMSIS, STM32H743 (Cortex-M7, `fpv5-d16`) and STM32F407 (Cortex-M4, `fpv4-sp-d16`); optionally FreeRTOS and lwIP sockets; UART/SPI/PWM/Encoder/SDIO and others; the SD card is attached as `SdCardBlockDevice` on top of `hal::Sdio`; external RAM (SDRAM/Octal PSRAM) is registered by the application in `MemArena` via `hal::stm32::psram_register_region`, options `COGITOR_PREFER_PSRAM` and `COGITOR_STM32_PSRAM_BSS` |
+| `esp32` | ESP-IDF components `ports/esp32/components/cogitor-*` (the port is `cogitor-esp32`) | `NvsStorage` with keys mapped to 15-character NVS keys, `FlashBlockDevice` on top of `esp_partition`, `EspOtaTarget` on top of `esp_ota_*`, lwIP TCP/UDP, `esp-tls` (CA or PSK), Wi-Fi STA (`WifiSta` on top of `esp_netif`/`esp_wifi`, automatic reconnection, waiting for the IP through `hal::wait_link`), GPIO/UART/SPI/I2C/PWM/Encoder/SDIO; PSRAM placement through `heap_caps_*` and `EXT_RAM_BSS_ATTR`; `idf.py menuconfig` selects `CONFIG_COGITOR_EXTRA_EXTENSIONS` (`ON`), `CONFIG_COGITOR_EXTRA_HTTP` (`ON`), `CONFIG_COGITOR_EXTRA_OTA` (`ON`), `CONFIG_COGITOR_EXTRA_WS` (`ON`), `CONFIG_COGITOR_EXTRA_GARLAND` (`OFF`, RMT WS2812), `CONFIG_COGITOR_EXTRA_DISPLAY` (`OFF`, GC9A01/ST7789 through `Esp32Lcd`), `CONFIG_COGITOR_FS_SPIFFS` (`ON` by default), `CONFIG_COGITOR_FS_LITTLEFS` (`OFF`), `CONFIG_COGITOR_PREFER_PSRAM` (`OFF`, depends on `SPIRAM`) and `CONFIG_COGITOR_PSRAM_BSS` (`OFF`, depends on `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`) |
 
 The requirements for the STM32 port and the netbridge are set through CMake variables and a toolchain file; paths to external SDKs are not hard-coded in the sources and are passed from outside (for example, `COGITOR_NETBRIDGE_DIR`, `COGITOR_MBEDTLS_*`, the CMSIS/FreeRTOS/lwIP directories through the CMake cache).
 
@@ -1142,6 +1198,28 @@ The defaults are set in the root `CMakeLists.txt` and end up in the generated `c
 | `COGITOR_GARLAND_MAX_CMD` | 64 | Maximum `paint_frame` commands per frame |
 | `COGITOR_DISPLAY_CHUNK_PIXELS` | 64 | Pixels in the batch-transfer buffer of `Lcd` (2 bytes per pixel); `Lcd` allocates a static array |
 
+### 15.1 PSRAM and External RAM Placement
+
+`include/cogitor/hal/mem.hpp` defines a portable placement contract repeating the semantics of the embed-framework PSRAM helpers:
+
+- **Queries.** `has_psram()`, `prefer_psram()`, `psram_total_bytes()`, `psram_free_bytes()`; `prefer_psram()` is true only when PSRAM is present and opt-in is enabled (`COGITOR_PREFER_PSRAM=ON` in CMake or `CONFIG_COGITOR_PREFER_PSRAM=y` in ESP-IDF; on host the opt-in is overridden by the fake).
+- **Allocations.** `MemPlace::PreferPsram` — PSRAM when `prefer_psram()` is true, otherwise internal RAM; `MemPlace::Internal` — always internal RAM; `MemPlace::Psram` — PSRAM only (returns `nullptr` without fallback when the region is absent or exhausted). `malloc_place(bytes, place)`, `calloc_place(count, size, place)` (with overflow check and zeroing), `free_place(ptr)` (deallocation is chosen by region ownership, not by the current opt-in). `MemBuf` is a move-only RAII buffer, `construct_place<T>(place, args...)`/`destroy_place(ptr)` construct and destroy an object in place, and `cap_without_psram(bytes, no_psram_cap)` clamps the payload when external RAM is absent.
+- **Static objects.** The `COGITOR_PSRAM_BSS` macro before a variable/static instance declaration moves the whole object into external RAM: on ESP32 to `EXT_RAM_BSS_ATTR` when `CONFIG_COGITOR_PSRAM_BSS` and `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` are set, on STM32 to the `.psram` section when `COGITOR_STM32_PSRAM_BSS=ON`, and expands to nothing on other platforms. The macro applies only to variables and static class instances, not to individual class members (GCC does not allow `section` on members).
+- **ESP32.** `cogitor-esp32` implements the API through `heap_caps_*`: `MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT` for PSRAM and `MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT` for internal RAM with a fallback from `PreferPsram`. `SPIRAM_USE_CAPS_ALLOC` keeps regular `malloc` in internal RAM, so only explicit opt-in calls and marked static objects are affected. `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` additionally moves the `.bss` of lwIP, net80211, peer/pp and Bluedroid into PSRAM automatically, is mutually exclusive with `SPIRAM_IGNORE_NOTFOUND` (the firmware will not boot without a correctly configured PSRAM), and the `.ext_ram.bss` section is zero-initialized at boot. While flash is being written (NVS, OTA) the PSRAM cache is disabled, so no DMA buffers, RMT/LCD transfer buffers or ISR-visible data may live in PSRAM; they are not marked.
+- **STM32.** SDRAM and memory-mapped QSPI are usable only after the application initializes the controller, so the region is passed at runtime: `hal::stm32::psram_register_region(base, bytes)` registers one contiguous region in `MemArena` (`include/cogitor/hal/mem_arena.hpp`), and `psram_unregister_region()` resets it. `MemArena` is a header-only first-fit allocator with inline block headers: alignment `alignof(std::max_align_t)`, splitting that accounts for the header size, coalescing of adjacent free blocks, `used_bytes()`/`free_bytes()`/`largest_free_bytes()`/`owns()`; it is not thread-safe and callers serialize access. Without a registered region, `PreferPsram`/`Internal` use `std::malloc` and `Psram` returns `nullptr`. For static objects the application itself adds a region and a `.psram` section (`*(.psram) *(.psram*)`) to the linker script and zeroes it at startup before the C++ constructors:
+
+```ld
+MEMORY {
+  PSRAM (rwx) : ORIGIN = <external RAM base>, LENGTH = <size>
+}
+SECTIONS {
+  .psram (NOLOAD) : { *(.psram) *(.psram*) } > PSRAM
+}
+```
+
+- **Example and profiles.** In `examples/cogitor-iot-garland` the `sdkconfig.defaults.psram` profile enables SPIRAM and `CONFIG_COGITOR_PREFER_PSRAM` (heap placement and the new `HeapMetrics` keys), while `sdkconfig.defaults.psram-bss` adds `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` and `CONFIG_COGITOR_PSRAM_BSS`, placing the static `iot::Session`, `mqtt::Client`, CoAP transport/`DtlsDatagram`, `GarlandService` and `LedStripService` into `.ext_ram.bss`. Details and restrictions are in `examples/cogitor-iot-garland/README.md`.
+- **Tests.** The host port substitutes PSRAM with a deterministic `MemArena` (`fake_psram_enable`/`fake_psram_disable`, `fake_psram_prefer`/`fake_psram_prefer_reset`), so all routing, exhaustion, fallback and opt-in behavior is verified without hardware.
+
 ## 16. Security
 
 - **CoAP uses DTLS-PSK by default.** The `CoapTransport(hal::DtlsDatagram&, ...)` constructor requires `CoapSecurity::DtlsPsk`; plain UDP is possible only through a separate constructor taking `Datagram&` with an explicit `CoapSecurity::PlainUdp`.
@@ -1149,7 +1227,7 @@ The defaults are set in the root `CMakeLists.txt` and end up in the generated `c
 - **Plain CoAP is a deliberate choice.** In this mode the token is sent in `Uri-Query` (`?token=...`); the mode is intended only for debugging or trusted networks and is not enabled automatically.
 - **TLS for MQTT.** `proto::mqtt::Client` works over any `hal::Stream`; as the stream one can pass a `hal::TlsStream` with CA/SNI or PSK verification without changing the transport and the session.
 - **TLS for HTTP.** `http::Client` and `http::Server` do not implement TLS themselves and work over a passed `hal::Stream`; HTTPS uses `hal::TlsStream` (CA/SNI or PSK). The server handles an already established connection, so socket acceptance, authentication and TLS termination remain with the application and the platform port.
-- **OTA integrity and trust boundaries.** `ota::Updater` verifies the SHA-256 of the whole image before calling `finish()`, and `parse_manifest()`/`parse_url()` strictly validate the fields and reject non-URL schemes (including `mqtt`), userinfo, fragments and invalid characters. The downloader accepts only `200 OK`, does not follow redirects and does not pass the bodies of unsuccessful responses to the target. HTTPS uses `hal::TlsStream`; the downloader itself does not implement TLS. The SDK verifies integrity, but not the signature and not version rollback protection: the manifest source must be authenticated by the session, while `max_image_bytes`, the `BlockDeviceTarget` region and the `size` check limit the amount of written data. `BlockDeviceTarget` does not erase data on `abort()`; the decision to apply and to switch banks remains with the platform/bootloader.
+- **OTA integrity and trust boundaries.** `ota::Updater` verifies the SHA-256 of the whole image before calling `finish()`, and `parse_manifest()`/`parse_url()` strictly validate the fields and reject non-URL schemes (including `mqtt`), userinfo, fragments and invalid characters. The downloader accepts only `200 OK`, does not follow redirects and does not pass the bodies of unsuccessful responses to the target. HTTPS uses `hal::TlsStream`; the downloader itself does not implement TLS. The SDK verifies integrity, but not the signature and not version rollback protection: the manifest source must be authenticated by the session, while `max_image_bytes`, the `BlockDeviceTarget` region and the `size` check limit the amount of written data. `BlockDeviceTarget` does not erase data on `abort()`; the decision to apply and to switch banks remains with the platform/bootloader. `EspOtaTarget` delegates all of it to ESP-IDF: `abort()` before `finish()` leaves the boot partition untouched (the target slot keeps garbage from the image), and signature and rollback protection are enforced by the bootloader (Secure Boot v2, anti-rollback) rather than by `Updater` — with `CONFIG_APP_ROLLBACK_ENABLE` off, the first boot of the new image already counts as success.
 - **Strict HTTP framing.** Duplicate or conflicting `Content-Length`/`Transfer-Encoding`, unknown transfer coding, obs-fold and non-strict line breaks are rejected; the `Content-Length`, `Transfer-Encoding` and `Connection` headers belong to the client/server only. The `max_body_bytes`, header-size and route limits bound the memory spend on untrusted input. This reduces the attack surface of request smuggling class attacks, but does not replace authentication and TLS at the boundary.
 - **WebSocket handshake and frames.** The client verifies `Sec-WebSocket-Accept` as `Base64(SHA1(key + GUID))`, the uniqueness of `Upgrade`/`Sec-WebSocket-Accept`, HTTP/1.1 and the absence of extensions; the server accepts only GET/HTTP/1.1 with a correct `Host`, `Connection: upgrade`, `Upgrade: websocket`, version `13` and a canonical key. Masking violations by role, RSV bits, canonical lengths, control frames and UTF-8 end with a protocol close (`1002`/`1007`/`1009`), and message assembly is limited by `COGITOR_WS_MAX_MESSAGE`. Extensions (including compression) are not supported; TLS for `wss://` is provided by passing a `hal::TlsStream`. The application is responsible for authenticating and authorizing the upgrade in the handler/route.
 - **SSE input and output.** The parser and the client bound the line, event, data and id lengths with fixed capacities and enter a sticky error on overflow; `Writer` rejects CR/LF/NUL before writing, preventing field injection. `sse::Client` accepts only `200 OK` with the `text/event-stream` media type; HTTPS uses `hal::TlsStream`. Event content remains untrusted data and must be validated by the application.
@@ -1177,12 +1255,13 @@ flowchart LR
 
 ## 17. Testing and Build Matrix
 
-Host tests require no hardware: the HAL ports are represented by fakes, and the MQTT/CoAP interaction goes through the deterministic `FakeStream` and controlled clocks. The MQTT, AliCloud and ThingsBoard integration tests bring up real `Session`, `IotService`, transports and `MqttTransport`/`AlinkTransport`/`ThingsBoardTransport` over `FakeStream`, checking topics, packet formats, RPC, attributes, NTP, logs, metrics, connection loss, reconnection and shutdown. The HTTP tests work over the deterministic `TestStream` with controlled reads, breaks and write errors and check both the exact wire format and the client-server scenarios. The OTA tests use `FakeDownloader`, `FakeTarget`, `ScriptedBlockDevice`, `MemoryBlockDevice` and the same `TestStream`: they cover manifest/URL parsing, the geometry and errors of the block target, all updater outcomes, cancellation and reuse, and with `COGITOR_OTA_HAVE_HTTP` the HTTP downloader and the end-to-end `Updater + HttpDownloader + BlockDeviceTarget` scenario. The WebSocket/SSE tests work over the same `TestStream`: they check the exact format of upgrade requests/responses, frames of all lengths and roles, fragmentation, protocol/close codes, timeouts, client and server handshake errors, the SSE parser at chunk boundaries and all body-framing modes of the SSE client. The garland and display tests use deterministic `FakeLedStrip`/`TestStorage`/controlled time and fake `Gpio`/`Spi` with recording of wire commands and error injection; they are built only when the corresponding extra is enabled. The Python test `tests/test_cogitor_flash_secure.py` substitutes `espsecure.py`/`esptool.py` and checks the secure-flash tool without hardware and without ESP-IDF (partition CSV parsing, slot selection, size boundaries, digest, sign/verify/`--no-stub --encrypt` commands, `erase_region`, dry-run and child-process errors).
+Host tests require no hardware: the HAL ports are represented by fakes, and the MQTT/CoAP interaction goes through the deterministic `FakeStream` and controlled clocks. The MQTT, AliCloud and ThingsBoard integration tests bring up real `Session`, `IotService`, transports and `MqttTransport`/`AlinkTransport`/`ThingsBoardTransport` over `FakeStream`, checking topics, packet formats, RPC, attributes, NTP, logs, metrics, connection loss, reconnection and shutdown. The HTTP tests work over the deterministic `TestStream` with controlled reads, breaks and write errors and check both the exact wire format and the client-server scenarios. The OTA tests use `FakeDownloader`, `FakeTarget`, `ScriptedBlockDevice`, `MemoryBlockDevice` and the same `TestStream`: they cover manifest/URL parsing, the geometry and errors of the block target, all updater outcomes, cancellation and reuse, and with `COGITOR_OTA_HAVE_HTTP` the HTTP downloader and the end-to-end `Updater + HttpDownloader + BlockDeviceTarget` scenario; `app::OtaService` is checked against a real `Session` with a fake transport and downloader: callback ownership and restoration, deferred install, progress and version messages, version skip versus `force`, cancellation before the install and mid-download through the pumped `Session::poll(0)`, busy refusal for a competing manifest, and a full post queue. The WebSocket/SSE tests work over the same `TestStream`: they check the exact format of upgrade requests/responses, frames of all lengths and roles, fragmentation, protocol/close codes, timeouts, client and server handshake errors, the SSE parser at chunk boundaries and all body-framing modes of the SSE client. The garland and display tests use deterministic `FakeLedStrip`/`TestStorage`/controlled time and fake `Gpio`/`Spi` with recording of wire commands and error injection; they are built only when the corresponding extra is enabled. The memory tests cover `MemArena` (initialization, base alignment, block splitting and coalescing, exact header accounting, exhaustion, `owns`, double/foreign free) and host placement over `fake_psram_*` (no PSRAM, `cap_without_psram`, opt-in override and reset, `PreferPsram`/`Internal`/`Psram` routing, fallback on exhaustion, `calloc_place` zeroing and overflow, `MemBuf`, `construct_place`/`destroy_place`). The Python test `tests/test_cogitor_flash_secure.py` substitutes `espsecure.py`/`esptool.py` and checks the secure-flash tool without hardware and without ESP-IDF (partition CSV parsing, slot selection, size boundaries, digest, sign/verify/`--no-stub --encrypt` commands, `erase_region`, dry-run and child-process errors).
 
 | Test | What it verifies |
 | --- | --- |
 | `test_core`, `test_json`, `test_state_machine`, `test_loop` | Basic containers, JSON, `Result`, `StateMachine`, timers/subscriptions/`post` |
 | `test_host`, `test_bus` | Host port and HAL GPIO/UART/SPI/I2C/PWM/Encoder interfaces |
+| `test_mem` | `MemArena`: invalid init, aligned and unaligned base, exact capacity, `owns`, split/merge/coalesce with header accounting, absorbing the remainder without a split header, exhaustion, double and foreign free, idempotent `deinit`; host PSRAM: no-PSRAM behavior and `cap_without_psram`, `fake_psram_enable`/`disable`/`prefer`/`prefer_reset`, default matching `COGITOR_PREFER_PSRAM`, `PreferPsram`/`Internal`/`Psram` routing, deallocation by region ownership, fallback on exhaustion, `calloc_place` (zeroing reused memory, argument overflow), `MemBuf` (move/reset/size), `construct_place`/`destroy_place` |
 | `test_coap` | CoAP codec and client, Observe, Block1/Block2, retransmissions |
 | `test_mqtt` | MQTT 5 client, keepalive, QoS, subscriptions and the integration scenario with `IotService` |
 | `test_session`, `test_iot_service` | Session, RPC, attributes, NTP, firmware version report, logs, metrics, reconnection |
@@ -1191,7 +1270,7 @@ Host tests require no hardware: the HAL ports are represented by fakes, and the 
 | `test_motor` | PID, `VelocityRamp`, DC/Stepper/Servo, `MotorService` and motor RPCs |
 | `test_fs` | `MemoryBlockDevice`, the SD driver (SDHC/SDSC, command sequence, RMW, erase, timeouts, bus errors), LittleFS and SPIFFS (common set of operations, persistence, formatting, overflow, corrupted/empty medium, error injection, geometry validation, SD integration) |
 | `test_http` | `Headers`, message parsing/serialization, `BodyReader`; `http::Client` (Host/framing/keep-alive/validation/1xx/gzipped and chunked responses, errors, body limits); `http::Server` (routes, 404/405/501/431/417/413/408, `Expect: 100-continue`, pipelining, reading/discarding the body, fixed/chunked/close-delimited responses, HEAD/204/304, limits and malformed API calls, roundtrip with the client) |
-| `test_ota` | `parse_manifest`/`parse_url` (all fields, types, overflows, IPv6, ports, schemes, invalid characters), SHA-256 helpers; `BlockDeviceTarget` (geometry, region boundaries, erase/program/`sync`, errors, `abort`/retry); `Updater` (success, `progress_step`, unknown size, `max_image_bytes`, size and SHA mismatches, target/downloader errors, cancellation at all points, `Busy`/reentrancy, reuse); `HttpDownloader` (Host/port/IPv6, 200/chunked/close-delimited/1xx, non-200 and redirects, stream and sink errors, keep-alive) and the end-to-end OTA scenario over `MemoryBlockDevice` |
+| `test_ota` | `parse_manifest`/`parse_url` (all fields, types, overflows, IPv6, ports, schemes, invalid characters), SHA-256 helpers; `BlockDeviceTarget` (geometry, region boundaries, erase/program/`sync`, errors, `abort`/retry); `Updater` (success, `progress_step`, unknown size, `max_image_bytes`, size and SHA mismatches, target/downloader errors, cancellation at all points, `Busy`/reentrancy, reuse); `HttpDownloader` (Host/port/IPv6, 200/chunked/close-delimited/1xx, non-200 and redirects, stream and sink errors, keep-alive) and the end-to-end OTA scenario over `MemoryBlockDevice`; `app::OtaService` (callback ownership, deferred install, progress/version reports, version skip and `force`, cancel before install and mid-download, busy refusal, full post queue) |
 | `test_ws` | HTTP upgrade (client/server, request and response validation, preserving bytes after 101, repeated `request()` → `Busy`); WS helpers (RFC accept vector, keys, close codes); `ws::Connection` (all frame lengths, masking by role, fragmentation, control frames between fragments, ping/pong, close handshake and echo, UTF-8, protocol codes `1002`/`1007`/`1009`, timeouts, stream break); `WebSocketClient` and `WebSocketServer` (successful handshake, subprotocol, all 400/405/426 rejections and 101 response errors); `sse::Parser` (BOM, CR/LF/CRLF across chunk boundaries, comments, multi-line data, id/retry, limits, sticky errors); `sse::Writer` (exact format, injections, sink errors); `sse::Client` (chunked, Content-Length, close-delimited, trailers, idle timeout with continuation, framing and open errors, state reset) |
 | `test_extensions` | `extensions::ExtensionService`: list/info/status, manifests, `config-get`/`config-set`, `start`/`stop`/`restart`, `transport.set`, dependencies and refs, desired attributes (apply, partial update, rejected and oversize writes reported as drift, unknown/null keys, offline apply), errors and missing configuration |
 | `test_garland` | `hal::LedStrip` and `LedStripService` (attach/replace/detach/capacities/HAL errors, the `led_attach`/`led_detach`/`led_list`/`set_led` RPCs, boundaries and the `400`/`404`/`503` codes); all 19 effects and `normalize_effect`/`effect_needs_tick`/`paint_frame` (strips, lengths, command limit, HSV/frame formulas); JSON configuration `write_config`/`parse_config` (full roundtrip, partial updates, clamping, `HH:MM` windows, duplicates, errors without changing the state); `GarlandService` (load/save, `quiet`/`active` windows with a midnight crossing, auto mode, timer rescheduling, restart, the `garland.get`/`garland.set` RPCs, all drawing branches) |
@@ -1200,7 +1279,7 @@ Host tests require no hardware: the HAL ports are represented by fakes, and the 
 | `test_alicloud` | Alink codec, topics, property/service/desired/NTP/OTA mapping and the integration scenario |
 | `test_thingsboard` | Standard/Short topics, telemetry, attributes, RPC and the integration scenario |
 | `test_linux` | Linux port: sockets, storage, GPIO/UART/SPI/I2C/PWM/Encoder |
-| Header checks | Each public header (including `http`, `ota`, `ws`, `sse`, `garland`, `display`) and the port headers compile independently |
+| Header checks | Each public header (including `mem`, `mem_arena`, `http`, `ota`, `ws`, `sse`, `garland`, `display`) and the port headers compile independently |
 
 Typical build configurations:
 
@@ -1211,7 +1290,8 @@ Typical build configurations:
 | Host with garland and display | `COGITOR_EXTRA_GARLAND=ON`, `COGITOR_EXTRA_DISPLAY=ON`; the combinations with the extras disabled (`OFF`/`OFF`) are verified, the GC9A01 and ST7789 selection through the CMake cache and the `host-garland` preset, different `COGITOR_DISPLAY_CHUNK_PIXELS`/panel sizes |
 | Host/Linux/STM32 via presets and ccmake | `CMakePresets.json`: `host`, `host-garland`, `stm32-h743`, `stm32-f407` (Windows/MinGW); on Linux — `ccmake`/`cmake-gui` or `cmake -G Ninja`; interactive editing of `COGITOR_*` |
 | Linux | `CMAKE_SYSTEM_NAME=Linux`, `COGITOR_BUILD_TESTS=ON`; when needed `COGITOR_ENABLE_DTLS=ON` and `COGITOR_MBEDTLS_*` |
-| STM32 bare-metal/FreeRTOS | `COGITOR_PORT_STM32=ON`, the `arm-none-eabi.cmake` toolchain, MCU selection H743/F407, optionally FreeRTOS and lwIP sockets |
+| STM32 bare-metal/FreeRTOS | `COGITOR_PORT_STM32=ON`, the `arm-none-eabi.cmake` toolchain, MCU selection H743/F407, optionally FreeRTOS and lwIP sockets; PSRAM options `COGITOR_PREFER_PSRAM` and `COGITOR_STM32_PSRAM_BSS` (`.psram` section) |
 | STM32 netbridge | Additionally `COGITOR_NETBRIDGE_STM32=ON`, `COGITOR_NETBRIDGE_DIR=<path>`, `NETLINK_TRANSPORT=uart|spi` |
 | ESP32 | The ESP-IDF project brings in `ports/esp32/components/cogitor-*` through `EXTRA_COMPONENT_DIRS`; `idf.py menuconfig` uses `ports/esp32/components/cogitor-core/Kconfig.projbuild`; the `examples/cogitor-iot-garland` and `examples/netbridge/esp32` examples |
+| ESP32-S3 PSRAM | The `sdkconfig.defaults.psram` (heap placement and DRAM/PSRAM metrics) and `sdkconfig.defaults.psram-bss` (`.ext_ram.bss` in PSRAM via `CONFIG_COGITOR_PSRAM_BSS`) profiles in `examples/cogitor-iot-garland`; `esp32s3` builds with the marked objects placed at PSRAM addresses are verified |
 | ESP32-S3 secure | The `sdkconfig.defaults.secure` profile + `partitions_secure.csv` in both examples: an ESP-IDF 5.5.1 build for `esp32s3` (16MB flash, table offset `0x10000`, `ota_0` `0x20000`), signing and flashing via `tools/cogitor_flash_secure.py` |

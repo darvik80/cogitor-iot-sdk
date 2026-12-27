@@ -92,6 +92,7 @@ add_executable(cogitor_tests
     test_loop.cpp
     test_json.cpp
     test_host.cpp
+    test_mem.cpp
     test_bus.cpp
     test_netlink.cpp
     test_coap.cpp

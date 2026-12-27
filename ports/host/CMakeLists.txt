@@ -1,6 +1,7 @@
 add_library(cogitor_port_host STATIC
     src/loop_hooks.cpp
     src/system.cpp
+    src/mem.cpp
     src/storage.cpp
     src/block_device.cpp
     src/tcp_stream.cpp

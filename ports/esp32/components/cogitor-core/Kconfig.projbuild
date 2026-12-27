@@ -20,6 +20,8 @@ menu "Cogitor IoT SDK"
             default y
             help
                 OTA manifest/updater engine; adds HttpDownloader when HTTP is enabled.
+                Also builds ota::esp32::EspOtaTarget over the esp_ota_* API, which
+                needs a partition table with two app slots.
 
         config COGITOR_EXTRA_WS
             bool "Build WebSocket/SSE extra"
@@ -55,6 +57,31 @@ menu "Cogitor IoT SDK"
     endmenu
 
     menu "Memory and buffers"
+
+        config COGITOR_PREFER_PSRAM
+            bool "Prefer PSRAM for opt-in allocations when present"
+            depends on SPIRAM
+            default n
+            help
+                When set and SPIRAM is present at runtime, hal::prefer_psram()
+                returns true and hal::malloc_place(..., MemPlace::PreferPsram)
+                (also MemBuf and construct_place) allocates from PSRAM first,
+                falling back to internal RAM. MemPlace::Psram always requires
+                CONFIG_SPIRAM=y and CONFIG_SPIRAM_USE_CAPS_ALLOC=y (or
+                SPIRAM_USE_MALLOC).
+
+        config COGITOR_PSRAM_BSS
+            bool "Place COGITOR_PSRAM_BSS static objects in PSRAM (.ext_ram.bss)"
+            depends on SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+            default n
+            help
+                Expands COGITOR_PSRAM_BSS to EXT_RAM_BSS_ATTR so large static
+                objects (for example iot::Session and mqtt::Client) are linked
+                into .ext_ram.bss and zero-initialized in PSRAM at boot. Needs
+                "Allow .bss segment placed in external memory" under ESP-IDF
+                SPIRAM options, which cannot be combined with
+                SPIRAM_IGNORE_NOTFOUND: a board without PSRAM will not boot.
+                Keep DMA and flash-cache-off buffers in internal RAM.
 
         config COGITOR_LOOP_MAX_TIMERS
             int "Max active Loop timers"

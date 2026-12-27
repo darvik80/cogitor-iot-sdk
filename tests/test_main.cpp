@@ -5,6 +5,7 @@ void core();
 void loop();
 void json();
 void host();
+void mem();
 void buses();
 void netlink();
 void coap();
@@ -47,6 +48,7 @@ int main()
     tests::loop();
     tests::json();
     tests::host();
+    tests::mem();
     tests::buses();
     tests::netlink();
     tests::coap();

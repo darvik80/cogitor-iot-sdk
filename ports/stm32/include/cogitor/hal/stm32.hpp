@@ -30,6 +30,14 @@ using LogSink = void (*)(LogLevel, std::string_view, std::string_view) noexcept;
 /// Routes hal::log_write() to a platform sink; nullptr disables output.
 void log_set_sink(LogSink sink) noexcept;
 
+/// Registers a contiguous external RAM region (SDRAM, or memory-mapped QSPI on
+/// H7) that the application initialized at runtime; the region then serves
+/// hal::MemPlace::Psram / PreferPsram allocations. Fails when a region is already
+/// registered or the region is too small. Free all PSRAM allocations before
+/// calling psram_unregister_region().
+bool psram_register_region(void* base, size_t bytes) noexcept;
+void psram_unregister_region() noexcept;
+
 enum class Port : uint8_t { A, B, C, D, E, F, G, H, I, J, K };
 enum class Pull : uint8_t { None, Up, Down };
 

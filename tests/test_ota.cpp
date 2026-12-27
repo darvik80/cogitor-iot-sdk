@@ -9,9 +9,15 @@
 #include <string_view>
 #include <vector>
 
+#include "cogitor/app/ota_service.hpp"
 #include "cogitor/core/hex.hpp"
+#include "cogitor/core/loop.hpp"
 #include "cogitor/core/sha256.hpp"
 #include "cogitor/hal/host.hpp"
+#include "cogitor/hal/storage.hpp"
+#include "cogitor/iot/config.hpp"
+#include "cogitor/iot/session.hpp"
+#include "cogitor/iot/transport.hpp"
 #include "cogitor/ota/ota.hpp"
 
 namespace cogitor {
@@ -2136,6 +2142,537 @@ void test_ota_end_to_end()
 
 #endif // COGITOR_OTA_HAVE_HTTP
 
+// ---- app::OtaService session bridge ----------------------------------------
+
+uint32_t g_svc_now = 0;
+
+uint32_t svc_now(void*) noexcept { return g_svc_now; }
+
+Loop::Hooks svc_hooks()
+{
+    Loop::Hooks h{};
+    h.now_ms = &svc_now;
+    return h;
+}
+
+void svc_advance(Loop& loop)
+{
+    g_svc_now += 1u;
+    (void)loop.step(g_svc_now);
+}
+
+struct SvcStorage final : hal::Storage {
+    Result<size_t> get(std::string_view, std::span<uint8_t>) override
+    {
+        return Status::NotFound;
+    }
+    Status set(std::string_view, std::span<const uint8_t>) override { return Status::Ok; }
+    Status erase(std::string_view) override { return Status::Ok; }
+    Status commit() override { return Status::Ok; }
+};
+
+struct SvcTransport final : iot::Transport {
+    const char* name() const noexcept override { return "svc-fake"; }
+
+    bool connected_ = true;
+    int poll_calls = 0;
+    std::string queued_json;
+    iot::Channel queued_ch = iot::Channel::OtaCancel;
+    bool queued = false;
+
+    struct Sent {
+        iot::Channel ch = iot::Channel::OtaProgress;
+        std::string json;
+    };
+    std::vector<Sent> sent;
+
+    Status start() override { return Status::Ok; }
+    void stop() noexcept override {}
+    bool connected() const noexcept override { return connected_; }
+
+    void poll(uint32_t) noexcept override
+    {
+        ++poll_calls;
+        if (!queued) {
+            return;
+        }
+        queued = false;
+        if (on_message) {
+            on_message(queued_ch, queued_json);
+        }
+    }
+
+    Status send(iot::Channel ch, std::string_view json, iot::QoS, bool) override
+    {
+        if (!connected_) {
+            return Status::Closed;
+        }
+        sent.push_back(Sent{ch, std::string(json)});
+        return Status::Ok;
+    }
+
+    void queue(iot::Channel ch, std::string json)
+    {
+        queued_ch = ch;
+        queued_json = std::move(json);
+        queued = true;
+    }
+
+    void emit(iot::Channel ch, std::string_view json)
+    {
+        if (on_message) {
+            on_message(ch, json);
+        }
+    }
+
+    int count(iot::Channel ch) const
+    {
+        int n = 0;
+        for (const Sent& s : sent) {
+            if (s.ch == ch) {
+                ++n;
+            }
+        }
+        return n;
+    }
+
+    /// Index of the last message on `ch`, or -1.
+    int last_index(iot::Channel ch) const
+    {
+        for (size_t i = sent.size(); i-- > 0;) {
+            if (sent[i].ch == ch) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    /// Progress messages with the given step and (optionally) a description
+    /// substring. The trailing comma pins the number against longer steps.
+    int steps(int step, std::string_view desc = {}) const
+    {
+        const std::string key = "\"step\":" + std::to_string(step) + ",";
+        int n = 0;
+        for (const Sent& s : sent) {
+            if (s.ch != iot::Channel::OtaProgress || s.json.find(key) == std::string::npos) {
+                continue;
+            }
+            if (!desc.empty() && s.json.find(desc) == std::string::npos) {
+                continue;
+            }
+            ++n;
+        }
+        return n;
+    }
+
+    bool has_module(iot::Channel ch, std::string_view needle) const
+    {
+        for (const Sent& s : sent) {
+            if (s.ch == ch && s.json.find(needle) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+int g_sentinel_calls = 0;
+
+void sentinel_downlink(std::string_view)
+{
+    ++g_sentinel_calls;
+}
+
+struct SvcHook {
+    SvcTransport* tr = nullptr;
+    std::string payload;
+    bool cancel = true;
+    int before_chunk = 0;
+    int fired = 0;
+};
+
+SvcHook* g_svc_hook = nullptr;
+
+class SvcDownloader final : public ota::Downloader {
+public:
+    std::vector<std::vector<uint8_t>> chunks;
+    uint64_t content_length = 0;
+    int calls = 0;
+
+    Status fetch(const ota::Url&, ota::ChunkSink sink, uint64_t& cl_out) override
+    {
+        ++calls;
+        cl_out = content_length;
+        for (size_t i = 0; i < chunks.size(); ++i) {
+            if (g_svc_hook != nullptr && g_svc_hook->before_chunk == static_cast<int>(i)) {
+                ++g_svc_hook->fired;
+                g_svc_hook->tr->queue(
+                    g_svc_hook->cancel ? iot::Channel::OtaCancel : iot::Channel::OtaUpdate,
+                    g_svc_hook->payload);
+            }
+            const std::span<const uint8_t> data(chunks[i].data(), chunks[i].size());
+            if (sink(data) != Status::Ok) {
+                return Status::Closed;
+            }
+        }
+        return Status::Ok;
+    }
+};
+
+std::string svc_manifest(const std::vector<uint8_t>& payload, const std::string& module = "main",
+                         const std::string& version = "2.2.0", const std::string& extra = {})
+{
+    std::string out = "{\"version\":\"" + version + "\",\"module\":\"" + module +
+                      "\",\"size\":" + std::to_string(payload.size()) +
+                      ",\"url\":\"http://example.com/fw.bin\",\"sha256\":\"" +
+                      sha_hex(payload) + "\"";
+    if (!extra.empty()) {
+        out += "," + extra;
+    }
+    out += "}";
+    return out;
+}
+
+struct InstallObs {
+    const SvcTransport* tr = nullptr;
+    int calls = 0;
+    size_t sent_at = 0;
+};
+
+void on_installed_cb(void* ctx) noexcept
+{
+    InstallObs* obs = static_cast<InstallObs*>(ctx);
+    obs->sent_at = obs->tr->sent.size();
+    ++obs->calls;
+}
+
+void dummy_post() noexcept {}
+
+void test_ota_service_ownership()
+{
+    g_svc_now = 0;
+    g_svc_hook = nullptr;
+    Loop loop(svc_hooks());
+    SvcTransport tr;
+    SvcStorage st;
+    iot::DeviceConfig cfg{};
+    cfg.host = "broker.test";
+    cfg.port = 8883;
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "tok";
+    iot::Session session(tr, cfg, st);
+    CHECK(session.start() == Status::Ok);
+
+    FakeDownloader downloader;
+    FakeTarget target;
+    app::OtaService svc(session, loop, downloader, target);
+
+    // Without the service, the previous owner keeps the downlinks.
+    g_sentinel_calls = 0;
+    session.on_ota_update = &sentinel_downlink;
+    session.on_ota_cancel = &sentinel_downlink;
+    tr.emit(iot::Channel::OtaUpdate, "{\"version\":\"2.2.0\"}");
+    tr.emit(iot::Channel::OtaCancel, "{\"module\":\"main\"}");
+    CHECK_EQ_INT(g_sentinel_calls, 2);
+    CHECK_EQ_INT(tr.count(iot::Channel::OtaProgress), 0);
+    CHECK(svc.start());
+
+    // A payload the parser rejects is answered with a failure step, not a queue.
+    tr.emit(iot::Channel::OtaUpdate, "not json");
+    CHECK_EQ_INT(g_sentinel_calls, 2);
+    CHECK_EQ_INT(tr.steps(-1), 1);
+    CHECK(tr.has_module(iot::Channel::OtaProgress, "\"module\":\"main\""));
+    CHECK(!svc.pending());
+    CHECK_EQ_INT(downloader.calls, 0);
+
+    svc.stop();
+    CHECK(!svc.healthy());
+    tr.emit(iot::Channel::OtaUpdate, "still broken");
+    CHECK_EQ_INT(g_sentinel_calls, 3);
+    CHECK_EQ_INT(tr.steps(-1), 1);
+    session.stop();
+}
+
+void test_ota_service_install_and_report()
+{
+    g_svc_now = 0;
+    g_svc_hook = nullptr;
+    Loop loop(svc_hooks());
+    SvcTransport tr;
+    SvcStorage st;
+    iot::DeviceConfig cfg{};
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "tok";
+    iot::Session session(tr, cfg, st);
+    CHECK(session.start() == Status::Ok);
+
+    const std::vector<uint8_t> payload = payload_of(100u, 0x3du);
+    SvcDownloader downloader;
+    downloader.chunks = split_chunks(payload, 50u);
+    downloader.content_length = payload.size();
+    FakeTarget target;
+    InstallObs obs;
+    obs.tr = &tr;
+    app::OtaServiceOptions opts{};
+    opts.current_version = "1.0.0";
+    opts.on_installed = &on_installed_cb;
+    opts.on_installed_ctx = &obs;
+    app::OtaService svc(session, loop, downloader, target, opts);
+    CHECK(svc.start());
+
+    tr.emit(iot::Channel::OtaUpdate, svc_manifest(payload, "modem"));
+    // Deferred: nothing is flashed until the loop drains the post.
+    CHECK(svc.pending());
+    CHECK_EQ_INT(downloader.calls, 0);
+    CHECK_EQ_INT(tr.count(iot::Channel::OtaProgress), 0);
+
+    svc_advance(loop);
+    CHECK(!svc.pending());
+    CHECK(!svc.installing());
+    CHECK_EQ_INT(downloader.calls, 1);
+    CHECK_EQ_INT(target.finish_calls, 1);
+    CHECK(target.bytes == payload);
+    CHECK_EQ_INT(tr.steps(0), 1);
+    CHECK_EQ_INT(tr.steps(101), 1);
+    CHECK_EQ_INT(obs.calls, 1);
+    // The reported version is the last uplink: the reboot hook must not cut it off.
+    CHECK_EQ_INT(obs.sent_at, tr.sent.size());
+    const int ver = tr.last_index(iot::Channel::OtaVersion);
+    CHECK_EQ_INT(ver, static_cast<int>(tr.sent.size()) - 1);
+    CHECK(tr.sent[ver].json == "{\"version\":\"2.2.0\",\"module\":\"modem\"}");
+    CHECK(tr.has_module(iot::Channel::OtaProgress, "\"module\":\"modem\""));
+
+    svc_advance(loop);
+    CHECK_EQ_INT(downloader.calls, 1);
+    session.stop();
+}
+
+void test_ota_service_version_skip_and_force()
+{
+    g_svc_now = 0;
+    g_svc_hook = nullptr;
+    Loop loop(svc_hooks());
+    SvcTransport tr;
+    SvcStorage st;
+    iot::DeviceConfig cfg{};
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "tok";
+    iot::Session session(tr, cfg, st);
+    CHECK(session.start() == Status::Ok);
+
+    const std::vector<uint8_t> payload = payload_of(64u, 0x11u);
+    SvcDownloader downloader;
+    downloader.chunks = split_chunks(payload, 32u);
+    downloader.content_length = payload.size();
+    FakeTarget target;
+    app::OtaServiceOptions opts{};
+    opts.current_version = "2.2.0";
+    app::OtaService svc(session, loop, downloader, target, opts);
+    CHECK(svc.start());
+
+    // Already running this version: close the job without touching the target.
+    tr.emit(iot::Channel::OtaUpdate, svc_manifest(payload));
+    svc_advance(loop);
+    CHECK_EQ_INT(downloader.calls, 0);
+    CHECK_EQ_INT(target.begin_calls, 0);
+    CHECK_EQ_INT(tr.steps(101, "version already installed"), 1);
+    CHECK_EQ_INT(tr.steps(0), 0);
+    CHECK(tr.has_module(iot::Channel::OtaVersion, "\"version\":\"2.2.0\""));
+
+    // A forced job installs even when the version matches.
+    tr.emit(iot::Channel::OtaUpdate, svc_manifest(payload, "main", "2.2.0", "\"force\":true"));
+    svc_advance(loop);
+    CHECK_EQ_INT(downloader.calls, 1);
+    CHECK_EQ_INT(tr.steps(0), 1);
+    CHECK_EQ_INT(tr.steps(101, "version already installed"), 1);
+    CHECK_EQ_INT(tr.steps(101, "OTA complete"), 1);
+    CHECK_EQ_INT(tr.count(iot::Channel::OtaVersion), 2);
+    session.stop();
+}
+
+void test_ota_service_cancel()
+{
+    g_svc_now = 0;
+    Loop loop(svc_hooks());
+    SvcTransport tr;
+    SvcStorage st;
+    iot::DeviceConfig cfg{};
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "tok";
+    iot::Session session(tr, cfg, st);
+    CHECK(session.start() == Status::Ok);
+
+    const std::vector<uint8_t> payload = payload_of(100u, 0x5eu);
+    {
+        // Cancelled while still queued: the image is never fetched.
+        SvcDownloader downloader;
+        downloader.chunks = split_chunks(payload, 50u);
+        FakeTarget target;
+        app::OtaService svc(session, loop, downloader, target);
+        CHECK(svc.start());
+        tr.emit(iot::Channel::OtaUpdate, svc_manifest(payload));
+        tr.emit(iot::Channel::OtaCancel, "{\"module\":\"main\",\"reason\":\"rolled back\"}");
+        svc_advance(loop);
+        CHECK(!svc.pending());
+        CHECK_EQ_INT(downloader.calls, 0);
+        CHECK_EQ_INT(tr.steps(-4, "cancelled before install"), 1);
+        CHECK_EQ_INT(tr.count(iot::Channel::OtaVersion), 0);
+        svc.stop();
+    }
+    {
+        // Cancelled mid-download: the session is pumped from the cancel check,
+        // which is the only way `o/can` can arrive while the loop is busy.
+        g_svc_hook = nullptr;
+        tr.sent.clear();
+        SvcDownloader downloader;
+        downloader.chunks = split_chunks(payload, 50u);
+        downloader.content_length = payload.size();
+        FakeTarget target;
+        app::OtaService svc(session, loop, downloader, target);
+        CHECK(svc.start());
+        SvcHook hook;
+        hook.tr = &tr;
+        hook.cancel = true;
+        hook.payload = "{\"module\":\"main\",\"reason\":\"user\"}";
+        hook.before_chunk = 1;
+        g_svc_hook = &hook;
+        const int polls_before = tr.poll_calls;
+        tr.emit(iot::Channel::OtaUpdate, svc_manifest(payload));
+        svc_advance(loop);
+        g_svc_hook = nullptr;
+        CHECK_EQ_INT(hook.fired, 1);
+        CHECK(tr.poll_calls > polls_before);
+        CHECK_EQ_INT(downloader.calls, 1);
+        CHECK_EQ_INT(target.abort_calls, 1);
+        CHECK_EQ_INT(target.finish_calls, 0);
+        CHECK_EQ_INT(tr.steps(-4, "cancelled"), 1);
+        CHECK_EQ_INT(tr.steps(101), 0);
+        CHECK_EQ_INT(tr.count(iot::Channel::OtaVersion), 0);
+        svc.stop();
+    }
+    {
+        // A cancel for another module leaves the running job alone.
+        g_svc_hook = nullptr;
+        tr.sent.clear();
+        SvcDownloader downloader;
+        downloader.chunks = split_chunks(payload, 50u);
+        downloader.content_length = payload.size();
+        FakeTarget target;
+        app::OtaService svc(session, loop, downloader, target);
+        CHECK(svc.start());
+        SvcHook hook;
+        hook.tr = &tr;
+        hook.cancel = true;
+        hook.payload = "{\"module\":\"modem\",\"reason\":\"user\"}";
+        hook.before_chunk = 1;
+        g_svc_hook = &hook;
+        tr.emit(iot::Channel::OtaUpdate, svc_manifest(payload));
+        svc_advance(loop);
+        g_svc_hook = nullptr;
+        CHECK_EQ_INT(hook.fired, 1);
+        CHECK_EQ_INT(tr.steps(-4), 0);
+        CHECK_EQ_INT(tr.steps(101), 1);
+        CHECK_EQ_INT(target.abort_calls, 0);
+        CHECK_EQ_INT(tr.count(iot::Channel::OtaVersion), 1);
+        svc.stop();
+    }
+    session.stop();
+}
+
+void test_ota_service_busy_and_queue_full()
+{
+    g_svc_now = 0;
+    Loop loop(svc_hooks());
+    SvcTransport tr;
+    SvcStorage st;
+    iot::DeviceConfig cfg{};
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "tok";
+    iot::Session session(tr, cfg, st);
+    CHECK(session.start() == Status::Ok);
+
+    const std::vector<uint8_t> payload = payload_of(100u, 0x27u);
+    {
+        // A different version pushed mid-download is refused: the engine borrows
+        // the module name from the manifest it is installing, so the running job
+        // keeps its slot and finishes.
+        g_svc_hook = nullptr;
+        SvcDownloader downloader;
+        downloader.chunks = split_chunks(payload, 50u);
+        downloader.content_length = payload.size();
+        FakeTarget target;
+        app::OtaService svc(session, loop, downloader, target);
+        CHECK(svc.start());
+        SvcHook hook;
+        hook.tr = &tr;
+        hook.cancel = false;
+        hook.payload = svc_manifest(payload, "main", "9.9.9");
+        hook.before_chunk = 1;
+        g_svc_hook = &hook;
+        tr.emit(iot::Channel::OtaUpdate, svc_manifest(payload));
+        svc_advance(loop);
+        g_svc_hook = nullptr;
+        CHECK_EQ_INT(hook.fired, 1);
+        CHECK_EQ_INT(downloader.calls, 1);
+        CHECK_EQ_INT(tr.steps(-1, "ota busy"), 1);
+        CHECK_EQ_INT(tr.steps(101), 1);
+        CHECK(tr.has_module(iot::Channel::OtaVersion, "\"version\":\"2.2.0\""));
+        CHECK_EQ_INT(tr.count(iot::Channel::OtaVersion), 1);
+        svc.stop();
+    }
+    {
+        // A re-push of the job being installed is silently ignored.
+        g_svc_hook = nullptr;
+        tr.sent.clear();
+        SvcDownloader downloader;
+        downloader.chunks = split_chunks(payload, 50u);
+        downloader.content_length = payload.size();
+        FakeTarget target;
+        app::OtaService svc(session, loop, downloader, target);
+        CHECK(svc.start());
+        SvcHook hook;
+        hook.tr = &tr;
+        hook.cancel = false;
+        hook.payload = svc_manifest(payload);
+        hook.before_chunk = 1;
+        g_svc_hook = &hook;
+        tr.emit(iot::Channel::OtaUpdate, svc_manifest(payload));
+        svc_advance(loop);
+        g_svc_hook = nullptr;
+        CHECK_EQ_INT(hook.fired, 1);
+        CHECK_EQ_INT(tr.steps(-1), 0);
+        CHECK_EQ_INT(tr.steps(101), 1);
+        svc.stop();
+    }
+    {
+        // A full post queue is reported instead of dropping the job silently.
+        g_svc_hook = nullptr;
+        tr.sent.clear();
+        SvcDownloader downloader;
+        downloader.chunks = split_chunks(payload, 50u);
+        FakeTarget target;
+        app::OtaService svc(session, loop, downloader, target);
+        CHECK(svc.start());
+        int accepted = 0;
+        for (int i = 0; i < Loop::kMaxPosts; ++i) {
+            accepted += loop.post(&dummy_post) ? 1 : 0;
+        }
+        CHECK_EQ_INT(accepted, Loop::kMaxPosts);
+        tr.emit(iot::Channel::OtaUpdate, svc_manifest(payload));
+        CHECK(!svc.pending());
+        CHECK_EQ_INT(tr.steps(-1, "loop post queue is full"), 1);
+        svc_advance(loop);
+        CHECK_EQ_INT(downloader.calls, 0);
+        svc.stop();
+    }
+    session.stop();
+}
+
 } // namespace
 
 void ota()
@@ -2150,6 +2687,11 @@ void ota()
     test_updater_checksum_and_flash_failures();
     test_updater_cancel_and_reuse();
     test_updater_reentrancy();
+    test_ota_service_ownership();
+    test_ota_service_install_and_report();
+    test_ota_service_version_skip_and_force();
+    test_ota_service_cancel();
+    test_ota_service_busy_and_queue_full();
 #ifdef COGITOR_OTA_HAVE_HTTP
     test_http_downloader();
     test_ota_end_to_end();

@@ -1,6 +1,7 @@
 set(_cogitor_port_srcs
     "../../src/loop_hooks.cpp"
     "../../src/system.cpp"
+    "../../src/mem.cpp"
     "../../src/tcp_stream.cpp"
     "../../src/tls_stream.cpp"
     "../../src/udp_datagram.cpp"
@@ -24,11 +25,16 @@ endif()
 if(CONFIG_COGITOR_EXTRA_DISPLAY)
     list(APPEND _cogitor_port_srcs "../../src/esp32_lcd.cpp")
 endif()
+set(_cogitor_port_reqs cogitor-core)
+if(CONFIG_COGITOR_EXTRA_OTA)
+    list(APPEND _cogitor_port_srcs "../../src/esp_ota_target.cpp")
+    list(APPEND _cogitor_port_reqs cogitor-ota)
+endif()
 
 idf_component_register(
     SRCS ${_cogitor_port_srcs}
     INCLUDE_DIRS "../../include" "../../../../include"
-    REQUIRES cogitor-core
+    REQUIRES ${_cogitor_port_reqs}
     PRIV_REQUIRES
         esp_timer
         esp_system
@@ -46,6 +52,7 @@ idf_component_register(
         esp_driver_sdmmc
         esp_driver_rmt
         esp_partition
+        app_update
         heap
         esp-tls
         mbedtls

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -25,6 +26,14 @@ namespace cogitor::hal::host {
 
 /// Shared steady_clock origin used by hal::now_ms() and Loop hooks.
 uint32_t clock_now_ms() noexcept;
+
+/// Test hooks for the portable external-RAM placement API (hal/mem.hpp).
+/// fake_psram_enable() backs hal::MemPlace::Psram with a malloc'd MemArena
+/// region; fake_psram_prefer() overrides the COGITOR_PREFER_PSRAM opt-in.
+bool fake_psram_enable(size_t bytes) noexcept;
+void fake_psram_disable() noexcept;
+void fake_psram_prefer(bool prefer) noexcept;
+void fake_psram_prefer_reset() noexcept;
 
 class MemoryBlockDevice final : public BlockDevice {
 public:

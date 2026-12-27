@@ -411,7 +411,9 @@ private:
     volatile bool link_up_ = false;
 };
 
-/// Heap and PSRAM counters of the running firmware.
+/// Heap and PSRAM counters of the running firmware: freeHeap/minFreeHeap/
+/// largestFreeBlock over all 8-bit caps, freeDram/minFreeDram/largestFreeDramBlock/
+/// totalDram over internal 8-bit RAM, freePsram/minFreePsram over SPIRAM.
 class HeapMetrics final : public cogitor::hal::MetricsSource {
 public:
     bool write(cogitor::JsonWriter& out) noexcept override;

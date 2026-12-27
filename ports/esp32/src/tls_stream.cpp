@@ -2,11 +2,11 @@
 
 #include <cerrno>
 #include <climits>
-#include <cstdlib>
 #include <cstring>
 #include <sys/select.h>
 #include <sys/time.h>
 
+#include "cogitor/hal/mem.hpp"
 #include "esp_tls.h"
 
 namespace cogitor::hal::esp32 {
@@ -106,7 +106,8 @@ Status TlsStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
 
     if (cfg_.auth == TlsConfig::Auth::Ca) {
         const size_t len = cfg_.ca_pem.size();
-        ca_buf = static_cast<char*>(std::malloc(len + 1));
+        ca_buf = static_cast<char*>(
+            cogitor::hal::malloc_place(len + 1, cogitor::hal::MemPlace::PreferPsram));
         if (ca_buf == nullptr) {
             return Status::NoMem;
         }
@@ -130,13 +131,13 @@ Status TlsStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
 
     esp_tls_t* const tls = esp_tls_init();
     if (tls == nullptr) {
-        std::free(ca_buf);
+        cogitor::hal::free_place(ca_buf);
         return Status::NoMem;
     }
 
     const int rc = esp_tls_conn_new_sync(host.data(), static_cast<int>(host.size()),
                                          static_cast<int>(port), &tls_cfg, tls);
-    std::free(ca_buf);
+    cogitor::hal::free_place(ca_buf);
     if (rc != 1) {
         esp_tls_conn_destroy(tls);
         return Status::IoError;

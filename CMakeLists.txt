@@ -21,6 +21,7 @@ option(COGITOR_EXTRA_WS "Build the optional WebSocket/SSE extra" ON)
 option(COGITOR_EXTRA_GARLAND "Build the optional LED strip/garland extra" OFF)
 option(COGITOR_EXTRA_DISPLAY "Build the optional SPI LCD display extra" OFF)
 option(COGITOR_EXTRA_EXTENSIONS "Build the optional platform extensions/applets RPC service" ON)
+option(COGITOR_PREFER_PSRAM "Prefer external RAM (PSRAM) for opt-in allocations when present" OFF)
 set(COGITOR_LITTLEFS_DIR "" CACHE PATH
     "littlefs source directory containing lfs.c (required with COGITOR_FS_LITTLEFS=ON)")
 set(COGITOR_SPIFFS_DIR "" CACHE PATH
@@ -170,6 +171,12 @@ set(COGITOR_DISPLAY_HEIGHT_VALUE "${COGITOR_DISPLAY_HEIGHT}")
 set(COGITOR_DISPLAY_X_OFFSET_VALUE "${COGITOR_DISPLAY_X_OFFSET}")
 set(COGITOR_DISPLAY_Y_OFFSET_VALUE "${COGITOR_DISPLAY_Y_OFFSET}")
 set(COGITOR_DISPLAY_CHUNK_PIXELS_VALUE "${COGITOR_DISPLAY_CHUNK_PIXELS}")
+
+if(COGITOR_PREFER_PSRAM)
+    set(COGITOR_PREFER_PSRAM_VALUE 1)
+else()
+    set(COGITOR_PREFER_PSRAM_VALUE 0)
+endif()
 
 if(COGITOR_FS_LITTLEFS OR COGITOR_FS_SPIFFS)
     enable_language(C)
@@ -357,6 +364,10 @@ add_library(cogitor_app STATIC
     src/app/motor_service.cpp)
 add_library(cogitor::app ALIAS cogitor_app)
 target_link_libraries(cogitor_app PUBLIC cogitor::iot cogitor::motor)
+if(COGITOR_EXTRA_OTA)
+    target_sources(cogitor_app PRIVATE src/app/ota_service.cpp)
+    target_link_libraries(cogitor_app PUBLIC cogitor::ota)
+endif()
 target_compile_options(cogitor_app PRIVATE ${COGITOR_EMBEDDED_FLAGS})
 cogitor_configure_target(cogitor_app)
 

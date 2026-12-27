@@ -7,6 +7,7 @@ find_package(Threads REQUIRED)
 add_library(cogitor_port_linux STATIC
     src/loop_hooks.cpp
     src/system.cpp
+    src/mem.cpp
     src/storage.cpp
     src/stream.cpp
     src/udp_datagram.cpp

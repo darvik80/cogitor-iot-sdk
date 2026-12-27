@@ -56,7 +56,7 @@ flowchart TB
     end
 
     subgraph Service["Сервисный уровень"]
-        App["app<br/>ServiceManager · IotService · MotorService"]
+        App["app<br/>ServiceManager · IotService · MotorService · OtaService"]
     end
 
     subgraph Domain["Доменный и транспортный уровень"]
@@ -161,6 +161,8 @@ flowchart LR
 | `COGITOR_BUILD_TESTS` | `ON` | Сборка host-тестов и проверок самодостаточности заголовков |
 | `COGITOR_PORT_HOST` | `ON` | Детерминированный host-порт для тестов и эмуляции |
 | `COGITOR_PORT_STM32` | `OFF` | Кросс-сборка порта STM32 |
+| `COGITOR_PREFER_PSRAM` | `OFF` | Предпочитать PSRAM/внешнюю RAM для opt-in аллокаций (`MemPlace::PreferPsram`) при её наличии; на ESP32 дублируется Kconfig-опцией `CONFIG_COGITOR_PREFER_PSRAM` |
+| `COGITOR_STM32_PSRAM_BSS` | `OFF` | На STM32 раскрывать `COGITOR_PSRAM_BSS` в атрибут секции `.psram` (карта и обнуление секции — в линкер-скрипте и стартапе приложения) |
 | `COGITOR_ENABLE_DTLS` | `OFF` | Включение DTLS-PSK через mbedTLS в host/Linux портах |
 | `COGITOR_ADAPTER_ALICLOUD` | `OFF` | Сборка адаптера Alink |
 | `COGITOR_ADAPTER_THINGSBOARD` | `OFF` | Сборка адаптера ThingsBoard |
@@ -200,11 +202,11 @@ flowchart LR
 | `COGITOR_MBEDTLS_INCLUDE_DIRS` | пусто | Каталоги заголовков mbedTLS при `COGITOR_ENABLE_DTLS=ON` |
 | `COGITOR_MBEDTLS_LIBRARIES` | пусто | Библиотеки mbedTLS для линковки |
 
-Цели ядра статически связываются в предсказуемую цепочку: `cogitor_app` зависит от `cogitor_iot` (а тот от `cogitor_mqtt`, `cogitor_coap`, `cogitor_hal`) и `cogitor_motor`. Адаптеры подключаются только при явном включении опций и линкуются с `cogitor_iot`; они не попадают в ядро приложения автоматически.
+Цели ядра статически связываются в предсказуемую цепочку: `cogitor_app` зависит от `cogitor_iot` (а тот от `cogitor_mqtt`, `cogitor_coap`, `cogitor_hal`) и `cogitor_motor`, плюс `cogitor_ota` при `COGITOR_EXTRA_OTA=ON`. Адаптеры подключаются только при явном включении опций и линкуются с `cogitor_iot`; они не попадают в ядро приложения автоматически.
 
 Цель `cogitor_http` (алиас `cogitor::http`) — независимый опциональный extra: она собирается при `COGITOR_EXTRA_HTTP=ON`, линкуется только с `cogitor::hal` и не входит в `cogitor_app`, `cogitor_iot` или адаптеры. HTTP-код не требует дополнительных зависимостей от платформы, поэтому цель одинаково собирается для host, Linux, STM32 и включается в ESP-IDF компонент опцией `COGITOR_EXTRA_HTTP`.
 
-Цель `cogitor_ota` (алиас `cogitor::ota`) собирается при `COGITOR_EXTRA_OTA=ON`, линкуется с `cogitor::hal` и не входит в ядро приложения. Её движок (`manifest`, `target`, `updater`) не зависит от HTTP; только при `COGITOR_EXTRA_HTTP=ON` в цель добавляется `src/ota/http_downloader.cpp`, она линкуется с `cogitor::http` и публикует макрос `COGITOR_OTA_HAVE_HTTP=1`. Заголовок `cogitor/ota/ota.hpp` условно включает `http_downloader.hpp` по этому макросу.
+Цель `cogitor_ota` (алиас `cogitor::ota`) собирается при `COGITOR_EXTRA_OTA=ON`, линкуется с `cogitor::hal` и не входит в ядро приложения. Её движок (`manifest`, `target`, `updater`) не зависит от HTTP; только при `COGITOR_EXTRA_HTTP=ON` в цель добавляется `src/ota/http_downloader.cpp`, она линкуется с `cogitor::http` и публикует макрос `COGITOR_OTA_HAVE_HTTP=1`. Заголовок `cogitor/ota/ota.hpp` условно включает `http_downloader.hpp` по этому макросу. При той же опции `cogitor_app` компилирует `src/app/ota_service.cpp` и линкуется с `cogitor::ota`, так что мост к сессии доступен приложениям без отдельного компонента.
 
 Цель `cogitor_ws` (алиас `cogitor::ws`) собирается при `COGITOR_EXTRA_WS=ON`, линкуется с `cogitor::http` и не входит в ядро приложения. Она объединяет реализации `ws` (RFC 6455 handshake, framing, клиент и сервер поверх HTTP upgrade) и `sse` (`text/event-stream`: парсер, писатель, блокирующий клиент). При `COGITOR_EXTRA_WS=ON` и `COGITOR_EXTRA_HTTP=OFF` конфигурация CMake завершается фатальной ошибкой, поскольку upgrade-клиент и сервер используют `http::Client`/`http::Server`.
 
@@ -214,7 +216,7 @@ flowchart LR
 
 Цель `cogitor_fs` собирается всегда (в неё входит платформенно-независимый `SdCardBlockDevice`) и зависит от `cogitor_hal`. Бэкенды `LittleFsVolume` и `SpiffsVolume` подключаются опциями `COGITOR_FS_LITTLEFS` и `COGITOR_FS_SPIFFS`: в этом случае к сборке добавляется язык C для исходников файловых систем, а макросы `COGITOR_FS_HAVE_LITTLEFS`/`COGITOR_FS_HAVE_SPIFFS` публикуются для потребителей. Внешние исходники не копируются в репозиторий, а пути к ним передаются через CMake-кэш.
 
-Для ESP32 SDK оформлен как набор ESP-IDF-компонентов `ports/esp32/components/cogitor-*` (`cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`). Новый ESP-IDF-проект подключает каталог `ports/esp32/components` через `EXTRA_COMPONENT_DIRS` и перечисляет нужные `cogitor-*` в `REQUIRES` своего `main/CMakeLists.txt`; компонентный менеджер сам разрешает транзитивные зависимости. Порт `cogitor-esp32` задаёт `MBEDTLS_PSK_MAX_LEN=64` на реальных целях mbedTLS, а `ports/common/mbedtls_dtls.cpp` компилируется только при `CONFIG_MBEDTLS_KEY_EXCHANGE_PSK` и `CONFIG_MBEDTLS_SSL_PROTO_DTLS`; в ESP-IDF `CONFIG_MBEDTLS_PSK_MODES` только открывает меню настроек PSK и не определяет ни одного макроса mbedTLS, поэтому сам по себе DTLS-PSK включить не может. Параметры приходят из `CONFIG_COGITOR_*` (редактируются в `idf.py menuconfig`): `CONFIG_COGITOR_EXTRA_EXTENSIONS` (`ON`), `CONFIG_COGITOR_EXTRA_HTTP` (`ON`), `CONFIG_COGITOR_EXTRA_OTA` (`ON`), `CONFIG_COGITOR_EXTRA_WS` (`ON`, требует HTTP), `CONFIG_COGITOR_EXTRA_GARLAND` (`OFF`, добавляет RMT-реализацию `led_strip.cpp`), `CONFIG_COGITOR_EXTRA_DISPLAY` (`OFF`, добавляет `esp32_lcd.cpp`), `CONFIG_COGITOR_FS_SPIFFS` (`ON`, путь `$ENV{IDF_PATH}/components/spiffs/spiffs/src` по умолчанию) и `CONFIG_COGITOR_FS_LITTLEFS` (`OFF`). `http_downloader.cpp` и `COGITOR_OTA_HAVE_HTTP=1` появляются только при включённых HTTP и OTA. Готовый проект-пример — `examples/cogitor-iot-garland` (MQTT/TLS к платформе, расширения `iot`/`led`/`garland`, ленты GPIO16/GPIO17, конфигурация из платформы).
+Для ESP32 SDK оформлен как набор ESP-IDF-компонентов `ports/esp32/components/cogitor-*` (`cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`). Новый ESP-IDF-проект подключает каталог `ports/esp32/components` через `EXTRA_COMPONENT_DIRS` и перечисляет нужные `cogitor-*` в `REQUIRES` своего `main/CMakeLists.txt`; компонентный менеджер сам разрешает транзитивные зависимости. Порт `cogitor-esp32` задаёт `MBEDTLS_PSK_MAX_LEN=64` на реальных целях mbedTLS, а `ports/common/mbedtls_dtls.cpp` компилируется только при `CONFIG_MBEDTLS_KEY_EXCHANGE_PSK` и `CONFIG_MBEDTLS_SSL_PROTO_DTLS`; в ESP-IDF `CONFIG_MBEDTLS_PSK_MODES` только открывает меню настроек PSK и не определяет ни одного макроса mbedTLS, поэтому сам по себе DTLS-PSK включить не может. Параметры приходят из `CONFIG_COGITOR_*` (редактируются в `idf.py menuconfig`): `CONFIG_COGITOR_EXTRA_EXTENSIONS` (`ON`), `CONFIG_COGITOR_EXTRA_HTTP` (`ON`), `CONFIG_COGITOR_EXTRA_OTA` (`ON`), `CONFIG_COGITOR_EXTRA_WS` (`ON`, требует HTTP), `CONFIG_COGITOR_EXTRA_GARLAND` (`OFF`, добавляет RMT-реализацию `led_strip.cpp`), `CONFIG_COGITOR_EXTRA_DISPLAY` (`OFF`, добавляет `esp32_lcd.cpp`), `CONFIG_COGITOR_FS_SPIFFS` (`ON`, путь `$ENV{IDF_PATH}/components/spiffs/spiffs/src` по умолчанию), `CONFIG_COGITOR_FS_LITTLEFS` (`OFF`), `CONFIG_COGITOR_PREFER_PSRAM` (`OFF`, зависит от `SPIRAM`) и `CONFIG_COGITOR_PSRAM_BSS` (`OFF`, зависит от `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`). `http_downloader.cpp` и `COGITOR_OTA_HAVE_HTTP=1` появляются только при включённых HTTP и OTA, а `cogitor-app` при `CONFIG_COGITOR_EXTRA_OTA` компилирует `src/app/ota_service.cpp` с требованием `cogitor-ota`. Готовый проект-пример — `examples/cogitor-iot-garland` (MQTT/TLS к платформе, расширения `iot`/`led`/`garland`, ленты GPIO16/GPIO17, конфигурация из платформы).
 
 ## 4. Модель исполнения
 
@@ -332,7 +334,7 @@ public:
 
 | Источник | Ключи |
 | --- | --- |
-| `hal::esp32::HeapMetrics` | `freeHeap`, `minFreeHeap`, `largestFreeBlock`, `freePsram` |
+| `hal::esp32::HeapMetrics` | `freeHeap`, `minFreeHeap`, `largestFreeBlock` (куча `MALLOC_CAP_8BIT`); `freeDram`, `minFreeDram`, `largestFreeDramBlock`, `totalDram` (`MALLOC_CAP_INTERNAL\|MALLOC_CAP_8BIT`); `freePsram`, `minFreePsram` (`MALLOC_CAP_SPIRAM`) |
 | `hal::esp32::WifiSta` | `wifiConnected`; при ассоциации — `wifiRssi`, `wifiChannel`, `wifiSsid`; `wifiIp` при наличии адреса |
 | `app::NetbridgeMetrics` | `linkReady`, `linkBaud`; при ассоциации моста — `wifiRssiDbm`, `wifiChannel`, `wifiSsid`; из ответа `Stats` — `bridgeHeapFree`, `bridgeHeapMin`, `linkCrcErrors`, `linkOversize`, `linkRxFrames` |
 
@@ -636,9 +638,9 @@ sequenceDiagram
 
 ## 8. OTA-обновление (опциональный extra)
 
-`ota` — опциональный extra, реализующий контракт Cogitor IoT OTA поверх `hal::BlockDevice` и абстрактного `Downloader`. Движок (`manifest`, `target`, `updater`) не зависит от HTTP и входит в цель `cogitor_ota`; HTTP-загрузчик `HttpDownloader` добавляется в неё только при `COGITOR_EXTRA_HTTP=ON` с публичным макросом `COGITOR_OTA_HAVE_HTTP=1`. Заголовок `cogitor/ota/ota.hpp` подключает все компоненты, включая `http_downloader.hpp` при наличии макроса.
+`ota` — опциональный extra, реализующий контракт Cogitor IoT OTA поверх `hal::BlockDevice` и абстрактного `Downloader`. Движок (`manifest`, `target`, `updater`) не зависит от HTTP и входит в цель `cogitor_ota`; HTTP-загрузчик `HttpDownloader` добавляется в неё только при `COGITOR_EXTRA_HTTP=ON` с публичным макросом `COGITOR_OTA_HAVE_HTTP=1`. Заголовок `cogitor/ota/ota.hpp` подключает все компоненты, включая `http_downloader.hpp` при наличии макроса. `esp32::EspOtaTarget` относится уже к порту ESP-IDF: она собирается в компоненте `cogitor-esp32` при `CONFIG_COGITOR_EXTRA_OTA`.
 
-Связь с протоколом обеспечивает `iot::Session`: uplink-методы `ota_version()`, `ota_query()`, `ota_progress()` публикуют `o/ver`, `o/q`, `o/p`, а колбэки `on_ota_update` и `on_ota_cancel` принимают `o/upd` и `o/can`. Прикладной код передаёт JSON манифеста в `ota::Updater`, транслирует `o/can` в опрос отмены и отправляет отчёты прогресса обратно через `ota_progress()`.
+Связь с протоколом обеспечивает `iot::Session`: uplink-методы `ota_version()`, `ota_query()`, `ota_progress()` публикуют `o/ver`, `o/q`, `o/p`, а колбэки `on_ota_update` и `on_ota_cancel` принимают `o/upd` и `o/can`. Мост между ними — `app::OtaService`: он владеет этими колбэками, разбирает манифест в транспортном колбэке, устанавливает его позже в потоке цикла через `ota::Updater`, передаёт прогресс в `ota_progress()` и сообщает установленную версию через `ota_version()`.
 
 ```mermaid
 flowchart TB
@@ -646,6 +648,10 @@ flowchart TB
         Update["Session::on_ota_update<br/>o/upd JSON"]
         Cancel["Session::on_ota_cancel<br/>o/can"]
         Progress["Session::ota_progress<br/>o/p"]
+        Version["Session::ota_version<br/>o/ver"]
+    end
+    subgraph Bridge["cogitor_app"]
+        Svc["app::OtaService<br/>очередь Loop · пропуск · отмена · отчёты"]
     end
     subgraph Engine["cogitor_ota"]
         Manifest["parse_manifest · parse_url<br/>Manifest · Url"]
@@ -654,8 +660,9 @@ flowchart TB
         HttpDl["HttpDownloader<br/>если COGITOR_EXTRA_HTTP"]
         Target["FirmwareTarget<br/>интерфейс"]
         BlockTarget["BlockDeviceTarget<br/>erase → program → sync"]
+        EspTarget["esp32::EspOtaTarget<br/>esp_ota_write → set_boot_partition"]
     end
-    Update --> Manifest --> Updater
+    Update --> Svc --> Manifest --> Updater
     Updater --> Downloader
     Downloader -.-> HttpDl
     HttpDl --> Http["http::Client"]
@@ -663,8 +670,10 @@ flowchart TB
     Updater --> Target
     Target -.-> BlockTarget
     BlockTarget --> Dev["hal::BlockDevice"]
-    Cancel -.-> Updater
-    Updater --> Progress
+    Cancel -.-> Svc
+    Svc --> Progress
+    Svc --> Version
+    Updater -.->|прогресс · опрос отмены| Svc
 ```
 
 | Компонент | Назначение |
@@ -675,7 +684,9 @@ flowchart TB
 | `HttpDownloader` | `Downloader` поверх `http::Client`: GET, `Host` с IPv6-скобками и портом, только `200 OK`, без редиректов |
 | `FirmwareTarget` | Контракт назначения образа: `begin(expected_size)`, `write(bytes)`, `finish()`, `abort()` |
 | `BlockDeviceTarget` | Последовательная запись в выровненный регион `hal::BlockDevice`: стирание каждого затронутого блока перед первой записью, проверка размера и `sync()` |
+| `esp32::EspOtaTarget` | `FirmwareTarget` поверх `esp_ota_*` в порту `cogitor-esp32`: слот выбирает IDF, коммит меняет загрузочный раздел |
 | `Updater`, `UpdaterOptions` | Синхронный конвейер `parse → begin → download → checksum → finish` с прогрессом, отменой, лимитом образа и защитой от повторного входа |
+| `app::OtaService` | Мост к сессии: владеет `on_ota_update`/`on_ota_cancel`, ставит установку в очередь `Loop`, передаёт прогресс, пропускает уже установленную версию, опрашивает `Session::poll(0)` ради отмены и сообщает установленную версию |
 
 ### 8.1 Манифест и URL
 
@@ -751,9 +762,52 @@ sequenceDiagram
 
 Отмена опрашивается callback-функцией `function_ref<bool()>` в точках: перед стартом, после `begin`, перед каждым чанком и после завершения загрузки перед проверкой/коммитом. Callback прогресса и отмены очищаются после завершения или ошибки, поэтому экземпляр `Updater` можно использовать повторно; при этом `busy` защищает от реентерабельного вызова из callback прогресса.
 
-**Интеграция с платформой.** `Updater` не содержит загрузчика образа в исполняемую прошивку и не управляет переключением банков: `BlockDeviceTarget` пишет сырой регион `hal::BlockDevice`, а для ESP-IDF или собственного bootloader платформа реализует `FirmwareTarget` поверх `esp_ota_*` или dual-bank механизма. Не следует направлять `BlockDeviceTarget` на раздел, из которого выполняется текущая прошивка, без поддержки переключения загрузчиком. Поле `force` разбирается и сохраняется, но решение о применении принимает приложение.
+**Интеграция с платформой.** `Updater` не содержит загрузчика образа в исполняемую прошивку и не управляет переключением банков: `BlockDeviceTarget` пишет сырой регион `hal::BlockDevice` и сам по себе загрузочный слот не меняет. Не следует направлять его на раздел, из которого выполняется текущая прошивка, без поддержки переключения загрузчиком. Для собственного dual-bank bootloader платформа реализует `FirmwareTarget` поверх него; для ESP-IDF такая реализация уже есть в SDK — `ota::esp32::EspOtaTarget` (заголовок `cogitor/ota/esp_ota_target.hpp`, исходник в компоненте `cogitor-esp32` при `CONFIG_COGITOR_EXTRA_OTA`). `begin()` берёт следующий app-слот через `esp_ota_get_next_update_partition()` и отказывает `NotFound` на однослотовой таблице, `write()` — это `esp_ota_write()` с контролем переполнения слота, `finish()` — `esp_ota_end()` с проверкой точного объёма и `esp_ota_set_boot_partition()`, `abort()` — `esp_ota_abort()`. Слот выбирает IDF, а не вызывающий код, поэтому цель нельзя направить на текущий раздел; переключение применяется после перезагрузки, и без `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` образ считается удачным сразу. Поле `force` разбирается и сохраняется, но решение о применении принимает приложение — `app::OtaService` трактует его как «установить, даже если эта версия уже запущена».
 
 **Ограничения исполнения.** `Updater` и `HttpDownloader` не используют кучу, исключения, RTTI и потоки; все буферы фиксированы (`COGITOR_OTA_*`, `COGITOR_HTTP_*`). `install()` блокирует вызывающий поток на время сетевых операций, поэтому его запускают из задачи `core::Loop` или отдельного рабочего контекста платформы, не допуская одновременного использования одного `Updater`/`FirmwareTarget` из двух мест. Отмена не прерывает блокирующее чтение сокета мгновенно: она проверяется по мере поступления чанков; таймауты чтения задаются `http::ClientOptions`.
+
+### 8.4 Мост к сессии (`app::OtaService`)
+
+`app::OtaService` — единственный потребитель OTA-канала в SDK: без него `o/upd` и `o/can` приходят в `Session` и игнорируются. Он собирается в `cogitor_app` при `COGITOR_EXTRA_OTA=ON` (компонент ESP-IDF `cogitor-app` добавляет исходник и требование `cogitor-ota` при `CONFIG_COGITOR_EXTRA_OTA`), принимает `Downloader`, `FirmwareTarget` и `OtaServiceOptions`, и регистрируется в `ServiceManager` после `IotService`, чтобы останавливаться раньше закрытия сессии.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant P as Platform
+    participant S as iot::Session
+    participant O as app::OtaService
+    participant L as core::Loop
+    participant U as ota::Updater
+
+    P-->>S: o/upd (JSON манифеста)
+    S->>O: on_ota_update(json)
+    O->>O: parse_manifest (ошибка → шаг -1 "invalid OTA manifest")
+    O->>L: post(run_job)  (очередь полна → шаг -1)
+    L->>O: run_job
+    O->>O: current_version == version и не force?
+    O-->>S: ota_progress(101 "version already installed") + ota_version
+    O->>U: install(manifest, report, cancelled)
+    U-->>S: ota_progress 0 / 1..99 / 101
+    U->>O: cancelled()
+    O->>S: poll(0)
+    P-->>S: o/can ({"module":"main","reason":"..."})
+    S->>O: on_ota_cancel(json)
+    O-->>U: true → прерывание, target.abort(), шаг -4
+    U-->>O: Outcome::Completed
+    O-->>S: ota_version(version, module)
+    O->>O: on_installed(ctx) — обычно перезагрузка, которая не возвращает управление
+```
+
+Подробности поведения:
+
+- **Отложенность.** Транспортный колбэк только разбирает и сохраняет манифест, а установку ставит в очередь `Loop`, поэтому загрузка не блокирует разбор пакетов. `pending()` показывает задачу в очереди, `installing()` — идущую установку.
+- **Реентерабельность.** `ota::Updater` занимает имя модуля из передаваемого `Manifest`, поэтому идущая задача сохраняет свой слот. Манифест на другую версию, пришедший во время установки, отвергается шагом `-1` (`ota busy`); повторная push-рассылка той же задачи игнорируется — это важно, потому что платформа при каждом переподключении сбрасывает незакрытые задания. Отклонение нельзя направить в одну задачу: платформа обрабатывает `o/p` только по устройству (`UPDATE ota_jobs … WHERE device_pk=? AND status IN ('pending','running')`), поэтому `-1` помечает как failed и идущую установку — ложный сбой, который позже исправляет отчёт о версии; это предпочтительнее задания, навсегда оставшегося в состоянии pending.
+- **Отмена.** `Session::poll(0)` вызывается из колбэка отмены — единственное место, где сессия обслуживается, пока цикл занят, — поэтому отмена, отправленная во время загрузки, всё равно доходит. Отмена без поля `module`, с пустым модулем или с модулем текущей задачи взводит флаг отмены; задача, отменённая до начала установки, закрывается шагом `-4` с `cancelled before install`, образ не загружается.
+- **Политика версий.** `OtaServiceOptions::current_version` должен совпадать со строкой из `IotServiceOptions::fw_version`; совпадение версии пропускается, только если манифест не выставил `force`, и пропуск всё равно закрывает задание на платформе шагом `101` и отчётом `o/ver`, а не оставляет его в статусе выполняется.
+- **Завершение.** После `Outcome::Completed` сервис сначала сообщает `ota_version(job.version, job.module)` и только затем вызывает `on_installed`, поэтому платформа узнаёт версию даже если хук сразу перегружает устройство.
+- **Владение колбэками.** `start()` сохраняет и подменяет `Session::on_ota_update`/`on_ota_cancel`; `stop()` их восстанавливает. Цикл должен продолжать опрашивать сессию — это делает таймер опроса `IotService`.
+
+`OtaService` не выполняет перезагрузку и не управляет слотами загрузки: это относится к реализации `FirmwareTarget` и к хуку `on_installed`.
 
 ## 9. WebSocket и SSE (опциональный extra)
 
@@ -1029,8 +1083,8 @@ flowchart LR
     HAL["hal::Stream / Datagram / Tls / Storage / BlockDevice / NetLink / Gpio / Uart / Spi / I2c / Pwm / Encoder / Sdio"]
     HOST["ports/host<br/>MemoryStorage · MemoryBlockDevice · FakeNetLink · FakeGpio/Uart/Spi/I2c<br/>TCP/UDP sockets · loop_hooks"]
     LINUX["ports/linux<br/>OS sockets · Storage · GPIO/UART/SPI/I2C/PWM/Encoder<br/>mbedTLS DTLS опционально"]
-    STM32["ports/stm32<br/>CMSIS · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO<br/>SD-карта через SdCardBlockDevice · FreeRTOS / lwIP опционально"]
-    ESP["ports/esp32<br/>NVS · FlashBlockDevice · lwIP · esp-tls · WifiSta · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO<br/>RMT WS2812 · Esp32Lcd"]
+    STM32["ports/stm32<br/>CMSIS · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO<br/>SD-карта через SdCardBlockDevice · MemArena внешней RAM<br/>FreeRTOS / lwIP опционально"]
+    ESP["ports/esp32<br/>NVS · FlashBlockDevice · lwIP · esp-tls · WifiSta · GPIO/UART/SPI/I2C/PWM/Encoder/SDIO<br/>RMT WS2812 · Esp32Lcd · PSRAM через heap_caps"]
     HOST -.-> HAL
     LINUX -.-> HAL
     STM32 -.-> HAL
@@ -1041,10 +1095,10 @@ flowchart LR
 
 | Порт | Подключение | Особенности |
 | --- | --- | --- |
-| `host` | `COGITOR_PORT_HOST=ON` (по умолчанию) | Детерминированные фейки GPIO/UART/SPI/I2C, `FakeNetLink`, `MemoryStorage` и `MemoryBlockDevice` (с инъекцией ошибок), POSIX-сокеты для TCP/UDP, `loop_hooks`; основа host-тестов |
-| `linux` | Автоматически при `CMAKE_SYSTEM_NAME=Linux` | Реальные сокеты и системные драйверы для Debian/Ubuntu/Raspberry Pi OS; DTLS через `common/mbedtls_dtls.cpp` при `COGITOR_ENABLE_DTLS=ON`; SD-карта и файловые системы доступны через общий `cogitor_fs` |
-| `stm32` | `COGITOR_PORT_STM32=ON` | ARM GNU Toolchain, CMSIS, STM32H743 (Cortex-M7, `fpv5-d16`) и STM32F407 (Cortex-M4, `fpv4-sp-d16`); опционально FreeRTOS и lwIP-сокеты; UART/SPI/PWM/Encoder/SDIO и др.; SD-карта подключается как `SdCardBlockDevice` поверх `hal::Sdio` |
-| `esp32` | ESP-IDF компоненты `ports/esp32/components/cogitor-*` (порт — `cogitor-esp32`) | `NvsStorage` с отображением ключей в 15-символьные NVS-ключи, `FlashBlockDevice` поверх `esp_partition`, lwIP TCP/UDP, `esp-tls` (CA или PSK), Wi-Fi STA (`WifiSta` поверх `esp_netif`/`esp_wifi`, авто-переподключение, ожидание IP через `hal::wait_link`), GPIO/UART/SPI/I2C/PWM/Encoder/SDIO; `idf.py menuconfig` выбирает `CONFIG_COGITOR_EXTRA_EXTENSIONS` (`ON`), `CONFIG_COGITOR_EXTRA_HTTP` (`ON`), `CONFIG_COGITOR_EXTRA_OTA` (`ON`), `CONFIG_COGITOR_EXTRA_WS` (`ON`), `CONFIG_COGITOR_EXTRA_GARLAND` (`OFF`, RMT WS2812), `CONFIG_COGITOR_EXTRA_DISPLAY` (`OFF`, GC9A01/ST7789 через `Esp32Lcd`), `CONFIG_COGITOR_FS_SPIFFS` (`ON` по умолчанию) и `CONFIG_COGITOR_FS_LITTLEFS` (`OFF`) |
+| `host` | `COGITOR_PORT_HOST=ON` (по умолчанию) | Детерминированные фейки GPIO/UART/SPI/I2C, `FakeNetLink`, `MemoryStorage` и `MemoryBlockDevice` (с инъекцией ошибок), POSIX-сокеты для TCP/UDP, `loop_hooks`, `fake_psram_enable`/`disable`/`prefer`/`prefer_reset` (симуляция региона PSRAM и opt-in для тестов); основа host-тестов |
+| `linux` | Автоматически при `CMAKE_SYSTEM_NAME=Linux` | Реальные сокеты и системные драйверы для Debian/Ubuntu/Raspberry Pi OS; DTLS через `common/mbedtls_dtls.cpp` при `COGITOR_ENABLE_DTLS=ON`; SD-карта и файловые системы доступны через общий `cogitor_fs`; PSRAM отсутствует (аллокации `PreferPsram`/`Internal` идут в `std::malloc`, `Psram` возвращает `nullptr`) |
+| `stm32` | `COGITOR_PORT_STM32=ON` | ARM GNU Toolchain, CMSIS, STM32H743 (Cortex-M7, `fpv5-d16`) и STM32F407 (Cortex-M4, `fpv4-sp-d16`); опционально FreeRTOS и lwIP-сокеты; UART/SPI/PWM/Encoder/SDIO и др.; SD-карта подключается как `SdCardBlockDevice` поверх `hal::Sdio`; внешняя RAM (SDRAM/Octal PSRAM) регистрируется приложением в `MemArena` через `hal::stm32::psram_register_region`, опции `COGITOR_PREFER_PSRAM` и `COGITOR_STM32_PSRAM_BSS` |
+| `esp32` | ESP-IDF компоненты `ports/esp32/components/cogitor-*` (порт — `cogitor-esp32`) | `NvsStorage` с отображением ключей в 15-символьные NVS-ключи, `FlashBlockDevice` поверх `esp_partition`, `EspOtaTarget` поверх `esp_ota_*`, lwIP TCP/UDP, `esp-tls` (CA или PSK), Wi-Fi STA (`WifiSta` поверх `esp_netif`/`esp_wifi`, авто-переподключение, ожидание IP через `hal::wait_link`), GPIO/UART/SPI/I2C/PWM/Encoder/SDIO; размещение в PSRAM через `heap_caps_*` и `EXT_RAM_BSS_ATTR`; `idf.py menuconfig` выбирает `CONFIG_COGITOR_EXTRA_EXTENSIONS` (`ON`), `CONFIG_COGITOR_EXTRA_HTTP` (`ON`), `CONFIG_COGITOR_EXTRA_OTA` (`ON`), `CONFIG_COGITOR_EXTRA_WS` (`ON`), `CONFIG_COGITOR_EXTRA_GARLAND` (`OFF`, RMT WS2812), `CONFIG_COGITOR_EXTRA_DISPLAY` (`OFF`, GC9A01/ST7789 через `Esp32Lcd`), `CONFIG_COGITOR_FS_SPIFFS` (`ON` по умолчанию), `CONFIG_COGITOR_FS_LITTLEFS` (`OFF`), `CONFIG_COGITOR_PREFER_PSRAM` (`OFF`, зависит от `SPIRAM`) и `CONFIG_COGITOR_PSRAM_BSS` (`OFF`, зависит от `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`) |
 
 Требования к STM32-порту и netbridge задаются через CMake-переменные и toolchain-файл; пути к внешним SDK не зашиты в исходники и передаются извне (например, `COGITOR_NETBRIDGE_DIR`, `COGITOR_MBEDTLS_*`, каталоги CMSIS/FreeRTOS/lwIP через кэш CMake).
 
@@ -1142,6 +1196,28 @@ flowchart LR
 | `COGITOR_GARLAND_MAX_CMD` | 64 | Максимум команд `paint_frame` за один кадр |
 | `COGITOR_DISPLAY_CHUNK_PIXELS` | 64 | Пикселей в буфере пакетной передачи `Lcd` (2 байта на пиксель); в `Lcd` выделяется статический массив |
 
+### 15.1 Размещение в PSRAM и внешней RAM
+
+`include/cogitor/hal/mem.hpp` задаёт переносимый контракт размещения, повторяющий семантику PSRAM-хелперов embed-framework:
+
+- **Запросы.** `has_psram()`, `prefer_psram()`, `psram_total_bytes()`, `psram_free_bytes()`; `prefer_psram()` истинно только при одновременном наличии PSRAM и opt-in (`COGITOR_PREFER_PSRAM=ON` в CMake или `CONFIG_COGITOR_PREFER_PSRAM=y` в ESP-IDF; на host opt-in переопределяется фейком).
+- **Аллокации.** `MemPlace::PreferPsram` — PSRAM, если `prefer_psram()`, иначе внутренняя RAM; `MemPlace::Internal` — всегда внутренняя RAM; `MemPlace::Psram` — только PSRAM (при отсутствии или исчерпании региона возвращает `nullptr` без fallback). `malloc_place(bytes, place)`, `calloc_place(count, size, place)` (с проверкой переполнения и обнулением), `free_place(ptr)` (освобождение выбирается по принадлежности региона, а не по текущему opt-in). `MemBuf` — move-only RAII-буфер, `construct_place<T>(place, args...)`/`destroy_place(ptr)` — размещение и разрушение объекта, `cap_without_psram(bytes, no_psram_cap)` ограничивает размер payload сверху, когда внешней RAM нет.
+- **Статические объекты.** Макрос `COGITOR_PSRAM_BSS` перед объявлением переменной/статического экземпляра переносит объект целиком во внешнюю RAM: на ESP32 — в `EXT_RAM_BSS_ATTR` при `CONFIG_COGITOR_PSRAM_BSS` и `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`, на STM32 — в секцию `.psram` при `COGITOR_STM32_PSRAM_BSS=ON`, на остальных платформах раскрывается в пусто. Макрос применим только к переменным и статическим экземплярам классов, а не к отдельным полям класса (GCC не допускает `section` у членов).
+- **ESP32.** `cogitor-esp32` реализует API через `heap_caps_*`: `MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT` для PSRAM и `MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT` для внутренней RAM с fallback из `PreferPsram`. `SPIRAM_USE_CAPS_ALLOC` оставляет обычный `malloc` во внутренней RAM, поэтому перенос затрагивает только явные opt-in вызовы и помеченные статические объекты. `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` дополнительно автоматически переносит `.bss` lwIP, net80211, peer/pp и Bluedroid в PSRAM, несовместима с `SPIRAM_IGNORE_NOTFOUND` (прошивка не загрузится без корректно инициализированной PSRAM), а секция `.ext_ram.bss` обнуляется при старте. На время записи flash (NVS, OTA) кэш PSRAM отключается, поэтому в PSRAM не должны находиться DMA-буферы, буферы передачи RMT/LCD и данные, доступные из ISR; их не помечают.
+- **STM32.** SDRAM и memory-mapped QSPI доступны только после инициализации контроллера приложением, поэтому регион передаётся в рантайме: `hal::stm32::psram_register_region(base, bytes)` регистрирует один непрерывный регион в `MemArena` (`include/cogitor/hal/mem_arena.hpp`), `psram_unregister_region()` сбрасывает его. `MemArena` — заголовочный first-fit аллокатор с inline-заголовками блоков: выравнивание `alignof(std::max_align_t)`, разбиение с учётом размера заголовка, слияние соседних свободных блоков, `used_bytes()`/`free_bytes()`/`largest_free_bytes()`/`owns()`; не потокобезопасен — доступ сериализует вызывающий код. Без зарегистрированного региона `PreferPsram`/`Internal` используют `std::malloc`, а `Psram` возвращает `nullptr`. Для статических объектов приложение само добавляет регион и секцию `.psram` (`*(.psram) *(.psram*)`) в линкер-скрипт и обнуляет её в стартапе до C++ конструкторов:
+
+```ld
+MEMORY {
+  PSRAM (rwx) : ORIGIN = <начало внешней RAM>, LENGTH = <размер>
+}
+SECTIONS {
+  .psram (NOLOAD) : { *(.psram) *(.psram*) } > PSRAM
+}
+```
+
+- **Пример и профили.** В `examples/cogitor-iot-garland` профиль `sdkconfig.defaults.psram` включает SPIRAM и `CONFIG_COGITOR_PREFER_PSRAM` (heap-размещение и новые ключи `HeapMetrics`), а `sdkconfig.defaults.psram-bss` добавляет `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` и `CONFIG_COGITOR_PSRAM_BSS`, перенося в `.ext_ram.bss` статические `iot::Session`, `mqtt::Client`, CoAP-транспорт/`DtlsDatagram`, `GarlandService` и `LedStripService`. Подробности и ограничения — в `examples/cogitor-iot-garland/README.md`.
+- **Тесты.** Host-порт подменяет PSRAM детерминированным `MemArena` (`fake_psram_enable`/`fake_psram_disable`, `fake_psram_prefer`/`fake_psram_prefer_reset`), поэтому вся маршрутизация, исчерпание, fallback и opt-in проверяются без оборудования.
+
 ## 16. Безопасность
 
 - **CoAP по умолчанию использует DTLS-PSK.** Конструктор `CoapTransport(hal::DtlsDatagram&, ...)` требует `CoapSecurity::DtlsPsk`; обычный UDP возможен только через отдельный конструктор с `Datagram&` и явным `CoapSecurity::PlainUdp`.
@@ -1149,7 +1225,7 @@ flowchart LR
 - **Plain CoAP — осознанный выбор.** В этом режиме токен передаётся в `Uri-Query` (`?token=...`); режим предназначен только для отладки или доверенных сетей и не включается автоматически.
 - **TLS для MQTT.** `proto::mqtt::Client` работает поверх любого `hal::Stream`; в качестве потока можно передать `hal::TlsStream` с проверкой CA/SNI или PSK, не меняя транспорт и сессию.
 - **TLS для HTTP.** `http::Client` и `http::Server` не реализуют TLS самостоятельно и работают поверх переданного `hal::Stream`; для HTTPS используется `hal::TlsStream` (CA/SNI или PSK). Сервер обрабатывает уже установленное соединение, поэтому приём сокетов, аутентификация и завершение TLS остаются за приложением и платформенным портом.
-- **Целостность OTA и границы доверия.** `ota::Updater` проверяет SHA-256 всего образа до вызова `finish()`, а `parse_manifest()`/`parse_url()` строго валидируют поля и отклоняют не-URL режимы (включая `mqtt`), userinfo, фрагменты и недопустимые символы. Загрузчик принимает только `200 OK`, не следует редиректам и не передаёт тела неуспешных ответов в target. Для HTTPS используется `hal::TlsStream`; сам загрузчик TLS не реализует. SDK проверяет целостность, но не подпись и не защиту от отката версии: источник манифеста должен быть аутентифицирован сессией, а `max_image_bytes`, регион `BlockDeviceTarget` и проверка `size` ограничивают объём записи. `BlockDeviceTarget` не стирает данные при `abort()`; решение о применении и переключении банков остаётся за платформой/bootloader.
+- **Целостность OTA и границы доверия.** `ota::Updater` проверяет SHA-256 всего образа до вызова `finish()`, а `parse_manifest()`/`parse_url()` строго валидируют поля и отклоняют не-URL режимы (включая `mqtt`), userinfo, фрагменты и недопустимые символы. Загрузчик принимает только `200 OK`, не следует редиректам и не передаёт тела неуспешных ответов в target. Для HTTPS используется `hal::TlsStream`; сам загрузчик TLS не реализует. SDK проверяет целостность, но не подпись и не защиту от отката версии: источник манифеста должен быть аутентифицирован сессией, а `max_image_bytes`, регион `BlockDeviceTarget` и проверка `size` ограничивают объём записи. `BlockDeviceTarget` не стирает данные при `abort()`; решение о применении и переключении банков остаётся за платформой/bootloader. `EspOtaTarget` делегирует всё это ESP-IDF: `abort()` до `finish()` оставляет загрузочный раздел неизменным (в целевом остаётся мусор образа), а подпись и защита от отката проверяются загрузчиком (Secure Boot v2, anti-rollback), а не `Updater` — при отключённом `CONFIG_APP_ROLLBACK_ENABLE` первый же старт нового образа считается успешным.
 - **Строгий HTTP-фрейминг.** Дублирующиеся или конфликтующие `Content-Length`/`Transfer-Encoding`, неизвестные transfer coding, obs-fold и нестрогие переводы строк отклоняются; заголовки `Content-Length`, `Transfer-Encoding` и `Connection` принадлежат только клиенту/серверу. Лимиты `max_body_bytes`, размеров заголовков и маршрутов ограничивают расход памяти на недоверенный ввод. Это снижает поверхность атак класса request smuggling, но не заменяет аутентификацию и TLS на границе.
 - **WebSocket handshake и кадры.** Клиент проверяет `Sec-WebSocket-Accept` как `Base64(SHA1(key + GUID))`, единственность `Upgrade`/`Sec-WebSocket-Accept`, HTTP/1.1 и отсутствие расширений; сервер принимает только GET/HTTP/1.1 с корректным `Host`, `Connection: upgrade`, `Upgrade: websocket`, версией `13` и каноническим ключом. Нарушения маскирования по роли, RSV-битов, канонических длин, control-кадров и UTF-8 завершаются протокольным close (`1002`/`1007`/`1009`), а сборка сообщений ограничена `COGITOR_WS_MAX_MESSAGE`. Расширения (включая compression) не поддерживаются; TLS для `wss://` обеспечивается передачей `hal::TlsStream`. Приложение отвечает за аутентификацию и авторизацию апгрейда в обработчике/маршруте.
 - **SSE-ввод и вывод.** Парсер и клиент ограничивают длину строки, события, данных и id фиксированными ёмкостями и переходят в липкую ошибку при переполнении; `Writer` до записи отклоняет CR/LF/NUL, предотвращая инъекцию полей. `sse::Client` принимает только `200 OK` с медиатипом `text/event-stream`; для HTTPS используется `hal::TlsStream`. Содержимое событий остаётся недоверенными данными и должно валидироваться приложением.
@@ -1177,12 +1253,13 @@ flowchart LR
 
 ## 17. Тестирование и матрица сборок
 
-Host-тесты не требуют оборудования: HAL-порты представлены фейками, а MQTT/CoAP-взаимодействие проходит через детерминированный `FakeStream` и управляемые часы. Интеграционные тесты MQTT, AliCloud и ThingsBoard поднимают реальные `Session`, `IotService`, транспорты и `MqttTransport`/`AlinkTransport`/`ThingsBoardTransport` поверх `FakeStream`, проверяя топики, форматы пакетов, RPC, атрибуты, NTP, логи, метрики, потерю связи, переподключение и остановку. Тесты HTTP работают поверх детерминированного `TestStream` с управляемыми чтениями, обрывами и ошибками записи и проверяют как точный проводной формат, так и сценарии клиент-сервер. Тесты OTA используют `FakeDownloader`, `FakeTarget`, `ScriptedBlockDevice`, `MemoryBlockDevice` и тот же `TestStream`: они покрывают разбор манифеста/URL, геометрию и ошибки блочного target, все исходы updater, отмену и повторное использование, а при `COGITOR_OTA_HAVE_HTTP` — HTTP-загрузчик и сквозной сценарий `Updater + HttpDownloader + BlockDeviceTarget`. Тесты WebSocket/SSE работают поверх того же `TestStream`: проверяются точный формат upgrade-запросов/ответов, кадры всех длин и ролей, фрагментация, protocol/close-коды, таймауты, handshake-ошибки клиента и сервера, SSE-парсер на границах чанков и все режимы фрейминга тела SSE-клиента. Тесты гирлянды и дисплея используют детерминированные `FakeLedStrip`/`TestStorage`/управляемое время и фейковые `Gpio`/`Spi` с записью проводных команд и инъекцией ошибок; они собираются только при включённых соответствующих extra. Python-тест `tests/test_cogitor_flash_secure.py` подменяет `espsecure.py`/`esptool.py` и проверяет secure-flash инструмент без оборудования и без ESP-IDF (парсинг partition CSV, выбор слота, границы размеров, digest, команды подписи/верификации/`--no-stub --encrypt`, `erase_region`, dry-run и ошибки дочерних процессов).
+Host-тесты не требуют оборудования: HAL-порты представлены фейками, а MQTT/CoAP-взаимодействие проходит через детерминированный `FakeStream` и управляемые часы. Интеграционные тесты MQTT, AliCloud и ThingsBoard поднимают реальные `Session`, `IotService`, транспорты и `MqttTransport`/`AlinkTransport`/`ThingsBoardTransport` поверх `FakeStream`, проверяя топики, форматы пакетов, RPC, атрибуты, NTP, логи, метрики, потерю связи, переподключение и остановку. Тесты HTTP работают поверх детерминированного `TestStream` с управляемыми чтениями, обрывами и ошибками записи и проверяют как точный проводной формат, так и сценарии клиент-сервер. Тесты OTA используют `FakeDownloader`, `FakeTarget`, `ScriptedBlockDevice`, `MemoryBlockDevice` и тот же `TestStream`: они покрывают разбор манифеста/URL, геометрию и ошибки блочного target, все исходы updater, отмену и повторное использование, а при `COGITOR_OTA_HAVE_HTTP` — HTTP-загрузчик и сквозной сценарий `Updater + HttpDownloader + BlockDeviceTarget`; `app::OtaService` проверяется с настоящей `Session` и фейковым транспортом и загрузчиком: владение колбэками и их восстановление, отложенная установка, сообщения прогресса и версии, пропуск версии и `force`, отмена до установки и во время загрузки через прокачиваемый `Session::poll(0)`, отказ конкурирующему манифесту и переполненная очередь `post`. Тесты WebSocket/SSE работают поверх того же `TestStream`: проверяются точный формат upgrade-запросов/ответов, кадры всех длин и ролей, фрагментация, protocol/close-коды, таймауты, handshake-ошибки клиента и сервера, SSE-парсер на границах чанков и все режимы фрейминга тела SSE-клиента. Тесты гирлянды и дисплея используют детерминированные `FakeLedStrip`/`TestStorage`/управляемое время и фейковые `Gpio`/`Spi` с записью проводных команд и инъекцией ошибок; они собираются только при включённых соответствующих extra. Тесты памяти проверяют `MemArena` (инициализация, выравнивание базового адреса, разбиение и слияние блоков, точный учёт заголовков, исчерпание, `owns`, двойное/чужое освобождение) и host-размещение поверх `fake_psram_*` (отсутствие PSRAM, `cap_without_psram`, переопределение opt-in и сброс, маршрутизация `PreferPsram`/`Internal`/`Psram`, fallback при исчерпании, `calloc_place` с обнулением и переполнением, `MemBuf`, `construct_place`/`destroy_place`). Python-тест `tests/test_cogitor_flash_secure.py` подменяет `espsecure.py`/`esptool.py` и проверяет secure-flash инструмент без оборудования и без ESP-IDF (парсинг partition CSV, выбор слота, границы размеров, digest, команды подписи/верификации/`--no-stub --encrypt`, `erase_region`, dry-run и ошибки дочерних процессов).
 
 | Тест | Что проверяет |
 | --- | --- |
 | `test_core`, `test_json`, `test_state_machine`, `test_loop` | Базовые контейнеры, JSON, `Result`, `StateMachine`, таймеры/подписки/`post` |
 | `test_host`, `test_bus` | Host-порт и HAL-интерфейсы GPIO/UART/SPI/I2C/PWM/Encoder |
+| `test_mem` | `MemArena`: invalid init, выравнивание и невыровненный base, точная ёмкость, `owns`, разбиение/слияние/коалесценция с учётом заголовков, поглощение остатка без split-заголовка, исчерпание, двойное и чужое освобождение, идемпотентный `deinit`; host PSRAM: no-PSRAM поведение и `cap_without_psram`, `fake_psram_enable`/`disable`/`prefer`/`prefer_reset`, соответствие дефолта `COGITOR_PREFER_PSRAM`, маршрутизация `PreferPsram`/`Internal`/`Psram`, освобождение по владению регионом, fallback при исчерпании, `calloc_place` (обнуление повторно используемой памяти, переполнение аргументов), `MemBuf` (move/reset/размер), `construct_place`/`destroy_place` |
 | `test_coap` | Кодек и клиент CoAP, Observe, Block1/Block2, ретрансмиссии |
 | `test_mqtt` | Клиент MQTT 5, keepalive, QoS, подписки и интеграционный сценарий с `IotService` |
 | `test_session`, `test_iot_service` | Сессия, RPC, атрибуты, NTP, отчёт версии прошивки, логи, метрики, переподключение |
@@ -1191,7 +1268,7 @@ Host-тесты не требуют оборудования: HAL-порты п�
 | `test_motor` | PID, `VelocityRamp`, DC/Stepper/Servo, `MotorService` и RPC моторов |
 | `test_fs` | `MemoryBlockDevice`, SD-драйвер (SDHC/SDSC, последовательность команд, RMW, стирание, таймауты, ошибки шины), LittleFS и SPIFFS (общий набор операций, персистентность, форматирование, переполнение, повреждённый/пустой носитель, инъекция ошибок, валидация геометрии, интеграция с SD) |
 | `test_http` | `Headers`, разбор/сериализация сообщений, `BodyReader`; `http::Client` (Host/фрейминг/keep-alive/валидация/1xx/сжатые и chunked ответы, ошибки, лимиты тела); `http::Server` (маршруты, 404/405/501/431/417/413/408, `Expect: 100-continue`, pipelining, чтение/отбрасывание тела, fixed/chunked/close-delimited ответы, HEAD/204/304, ограничения и некорректные вызовы API, roundtrip с клиентом) |
-| `test_ota` | `parse_manifest`/`parse_url` (все поля, типы, переполнения, IPv6, порты, схемы, недопустимые символы), SHA-256 хелперы; `BlockDeviceTarget` (геометрия, границы региона, стирание/программирование/`sync`, ошибки, `abort`/повтор); `Updater` (успех, `progress_step`, неизвестный размер, `max_image_bytes`, несовпадения размеров и SHA, ошибки target/downloader, отмена во всех точках, `Busy`/реентерабельность, повторное использование); `HttpDownloader` (Host/порт/IPv6, 200/chunked/close-delimited/1xx, не-200 и редиректы, ошибки потока и sink, keep-alive) и сквозной сценарий OTA поверх `MemoryBlockDevice` |
+| `test_ota` | `parse_manifest`/`parse_url` (все поля, типы, переполнения, IPv6, порты, схемы, недопустимые символы), SHA-256 хелперы; `BlockDeviceTarget` (геометрия, границы региона, стирание/программирование/`sync`, ошибки, `abort`/повтор); `Updater` (успех, `progress_step`, неизвестный размер, `max_image_bytes`, несовпадения размеров и SHA, ошибки target/downloader, отмена во всех точках, `Busy`/реентерабельность, повторное использование); `HttpDownloader` (Host/порт/IPv6, 200/chunked/close-delimited/1xx, не-200 и редиректы, ошибки потока и sink, keep-alive) и сквозной сценарий OTA поверх `MemoryBlockDevice`; `app::OtaService` (владение колбэками, отложенная установка, отчёты прогресса и версии, пропуск версии и `force`, отмена до установки и во время загрузки, отказ занятому каналу, переполненная очередь post) |
 | `test_ws` | HTTP upgrade (клиент/сервер, валидация запросов и ответов, сохранение байтов после 101, повторный `request()` → `Busy`); WS helpers (RFC accept-вектор, ключи, коды close); `ws::Connection` (все длины кадров, маскирование по роли, фрагментация, control-кадры между фрагментами, ping/pong, close handshake и эхо, UTF-8, protocol-коды `1002`/`1007`/`1009`, таймауты, обрыв потока); `WebSocketClient` и `WebSocketServer` (успешный handshake, subprotocol, все отклонения 400/405/426 и ошибки ответа 101); `sse::Parser` (BOM, CR/LF/CRLF через границы чанков, комментарии, многострочные data, id/retry, лимиты, липкие ошибки); `sse::Writer` (точный формат, инъекции, ошибки sink); `sse::Client` (chunked, Content-Length, close-delimited, trailers, таймаут простоя с продолжением, ошибки фрейминга и открытия, сброс состояния) |
 | `test_extensions` | `extensions::ExtensionService`: список/информация/статус, манифесты, `config-get`/`config-set`, `start`/`stop`/`restart`, `transport.set`, зависимости и refs, desired-атрибуты (применение, частичное обновление, отклонённая и слишком большая запись как расхождение, неизвестные и null-ключи, применение без соединения), ошибки и отсутствие конфигурации |
 | `test_garland` | `hal::LedStrip` и `LedStripService` (attach/replace/detach/ёмкости/ошибки HAL, RPC `led_attach`/`led_detach`/`led_list`/`set_led`, границы и коды `400`/`404`/`503`); все 19 эффектов и `normalize_effect`/`effect_needs_tick`/`paint_frame` (ленты, длины, лимит команд, HSV/формулы кадров); JSON-конфигурация `write_config`/`parse_config` (полный roundtrip, частичные обновления, клампинг, окна `HH:MM`, дубликаты, ошибки без изменения состояния); `GarlandService` (загрузка/сохранение, окна `quiet`/`active` с переходом через полночь, авторежим, перепланирование таймера, перезапуск, RPC `garland.get`/`garland.set`, все ветки отрисовки) |
@@ -1200,7 +1277,7 @@ Host-тесты не требуют оборудования: HAL-порты п�
 | `test_alicloud` | Кодек Alink, темы, маппинг свойств/сервисов/desired/NTP/OTA и интеграционный сценарий |
 | `test_thingsboard` | Standard/Short-топики, телеметрия, атрибуты, RPC и интеграционный сценарий |
 | `test_linux` | Linux-порт: сокеты, storage, GPIO/UART/SPI/I2C/PWM/Encoder |
-| Проверки заголовков | Каждый публичный заголовок (включая `http`, `ota`, `ws`, `sse`, `garland`, `display`) и заголовки портов компилируются отдельно |
+| Проверки заголовков | Каждый публичный заголовок (включая `mem`, `mem_arena`, `http`, `ota`, `ws`, `sse`, `garland`, `display`) и заголовки портов компилируются отдельно |
 
 Типовые конфигурации сборки:
 
@@ -1211,7 +1288,8 @@ Host-тесты не требуют оборудования: HAL-порты п�
 | Host с гирляндой и дисплеем | `COGITOR_EXTRA_GARLAND=ON`, `COGITOR_EXTRA_DISPLAY=ON`; проверены комбинации с выключенными extra (`OFF`/`OFF`), выбор GC9A01 и ST7789 через CMake-кэш и пресет `host-garland`, разные `COGITOR_DISPLAY_CHUNK_PIXELS`/размеры панели |
 | Host/Linux/STM32 через пресеты и ccmake | `CMakePresets.json`: `host`, `host-garland`, `stm32-h743`, `stm32-f407` (Windows/MinGW); на Linux — `ccmake`/`cmake-gui` или `cmake -G Ninja`; интерактивное редактирование `COGITOR_*` |
 | Linux | `CMAKE_SYSTEM_NAME=Linux`, `COGITOR_BUILD_TESTS=ON`; при необходимости `COGITOR_ENABLE_DTLS=ON` и `COGITOR_MBEDTLS_*` |
-| STM32 bare-metal/FreeRTOS | `COGITOR_PORT_STM32=ON`, toolchain `arm-none-eabi.cmake`, выбор MCU H743/F407, опционально FreeRTOS и lwIP-сокеты |
+| STM32 bare-metal/FreeRTOS | `COGITOR_PORT_STM32=ON`, toolchain `arm-none-eabi.cmake`, выбор MCU H743/F407, опционально FreeRTOS и lwIP-сокеты; опции PSRAM `COGITOR_PREFER_PSRAM` и `COGITOR_STM32_PSRAM_BSS` (секция `.psram`) |
 | STM32 netbridge | Дополнительно `COGITOR_NETBRIDGE_STM32=ON`, `COGITOR_NETBRIDGE_DIR=<путь>`, `NETLINK_TRANSPORT=uart|spi` |
 | ESP32 | ESP-IDF-проект подключает `ports/esp32/components/cogitor-*` через `EXTRA_COMPONENT_DIRS`; `idf.py menuconfig` использует `ports/esp32/components/cogitor-core/Kconfig.projbuild`; примеры `examples/cogitor-iot-garland` и `examples/netbridge/esp32` |
+| ESP32-S3 PSRAM | Профили `sdkconfig.defaults.psram` (heap-размещение и метрики DRAM/PSRAM) и `sdkconfig.defaults.psram-bss` (`.ext_ram.bss` в PSRAM через `CONFIG_COGITOR_PSRAM_BSS`) в `examples/cogitor-iot-garland`; проверены сборки `esp32s3` с размещением помеченных объектов по адресам PSRAM |
 | ESP32-S3 secure | Профиль `sdkconfig.defaults.secure` + `partitions_secure.csv` в обоих примерах: сборка ESP-IDF 5.5.1 под `esp32s3` (flash 16MB, table offset `0x10000`, `ota_0` `0x20000`), подпись и прошивка через `tools/cogitor_flash_secure.py` |

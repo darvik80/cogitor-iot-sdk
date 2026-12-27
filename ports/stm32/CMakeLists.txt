@@ -1,6 +1,8 @@
 set(COGITOR_STM32_MCU "H743" CACHE STRING "STM32 family to build: H743 or F407")
 set(COGITOR_STM32_CMSIS_INCLUDE_DIRS "" CACHE STRING
     "Semicolon-separated include dirs providing the CMSIS device header (stm32h743xx.h / stm32f4xx.h)")
+option(COGITOR_STM32_PSRAM_BSS
+    "Attribute COGITOR_PSRAM_BSS to a '.psram' linker section (app maps and zeroes it)" OFF)
 option(COGITOR_STM32_FREERTOS "Use FreeRTOS kernel ticks/notifications for Loop hooks" OFF)
 set(COGITOR_FREERTOS_INCLUDE_DIRS "" CACHE STRING
     "FreeRTOS include dirs: kernel include plus portable/<port> (required with COGITOR_STM32_FREERTOS=ON)")
@@ -20,6 +22,7 @@ endif()
 set(_cogitor_stm32_sources
     src/loop_hooks.cpp
     src/system.cpp
+    src/mem.cpp
     src/gpio.cpp
     src/uart.cpp
     src/spi.cpp
@@ -58,6 +61,12 @@ elseif(COGITOR_STM32_MCU STREQUAL "F407")
     target_compile_definitions(cogitor_port_stm32 PRIVATE STM32F4XX)
 else()
     message(FATAL_ERROR "Unsupported COGITOR_STM32_MCU='${COGITOR_STM32_MCU}' (expected H743 or F407)")
+endif()
+
+if(COGITOR_STM32_PSRAM_BSS)
+    # INTERFACE on the HAL contract so COGITOR_PSRAM_BSS expands for every
+    # translation unit (libraries and application) that includes hal/mem.hpp.
+    target_compile_definitions(cogitor_hal INTERFACE COGITOR_STM32_PSRAM_BSS=1)
 endif()
 
 if(COGITOR_STM32_FREERTOS)
