@@ -28,6 +28,13 @@ env:
   # name, which is the only diagnostics this class of error gets.
   ESP_IDF_TARGET: esp32s3
 
+defaults:
+  run:
+    # The ESP-IDF image prepares its environment in the entrypoint, and GitHub
+    # runs every step through docker exec, which skips it. Sourcing export.sh
+    # needs bash, and sh is what the runner picks from this image otherwise.
+    shell: bash
+
 jobs:
   # The examples are the only consumers of the ESP-IDF port, so they are its
   # build gate. Profiles are layered as documented in the example README. The
@@ -82,10 +89,11 @@ jobs:
         run: git config --global --add safe.directory '*'
       - name: Build
         working-directory: examples/cogitor-iot-garland
-        run: >
-          idf.py -B build -DIDF_TARGET=${ESP_IDF_TARGET}
-          -DSDKCONFIG=${GITHUB_WORKSPACE}/examples/cogitor-iot-garland/build/sdkconfig
-          -DSDKCONFIG_DEFAULTS="${{ matrix.profiles }}" build
+        run: |
+          . "${IDF_PATH}/export.sh"
+          idf.py -B build -DIDF_TARGET="${ESP_IDF_TARGET}" \
+            -DSDKCONFIG="${GITHUB_WORKSPACE}/examples/cogitor-iot-garland/build/sdkconfig" \
+            -DSDKCONFIG_DEFAULTS="${{ matrix.profiles }}" build
       - name: Assert the CA-bundle profile took effect
         if: matrix.bundle
         working-directory: examples/cogitor-iot-garland
@@ -111,7 +119,9 @@ jobs:
           test -f build/partition_table/partition-table.bin
       - name: Firmware fits the app partitions
         working-directory: examples/cogitor-iot-garland
-        run: idf.py -B build size
+        run: |
+          . "${IDF_PATH}/export.sh"
+          idf.py -B build size
       - name: Assert the matrix was built for its own chip
         working-directory: examples/cogitor-iot-garland
         run: grep -q '^CONFIG_IDF_TARGET="esp32s3"$' build/sdkconfig
@@ -134,10 +144,11 @@ jobs:
         run: git config --global --add safe.directory '*'
       - name: Build
         working-directory: examples/netbridge/esp32
-        run: >
-          idf.py -B build -DIDF_TARGET=${ESP_IDF_TARGET}
-          -DSDKCONFIG=${GITHUB_WORKSPACE}/examples/netbridge/esp32/build/sdkconfig
-          -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure" build
+        run: |
+          . "${IDF_PATH}/export.sh"
+          idf.py -B build -DIDF_TARGET="${ESP_IDF_TARGET}" \
+            -DSDKCONFIG="${GITHUB_WORKSPACE}/examples/netbridge/esp32/build/sdkconfig" \
+            -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure" build
       - name: Assert the example was built for its own chip
         working-directory: examples/netbridge/esp32
         run: grep -q '^CONFIG_IDF_TARGET="esp32"$' build/sdkconfig
