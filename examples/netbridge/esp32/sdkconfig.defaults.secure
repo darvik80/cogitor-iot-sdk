@@ -1,6 +1,7 @@
-# Build profile for an ESP32-S3 that is already provisioned with Secure Boot v2
-# and Flash Encryption (Secure Download Mode). A normal board keeps using the
-# default build/flash flow; pass this overlay explicitly with SDKCONFIG_DEFAULTS.
+# Build profile for a plain ESP32 (revision v3.0 or newer) that is already
+# provisioned with Secure Boot v2 and Flash Encryption (Secure Download Mode).
+# A normal board keeps using the default build/flash flow; pass this overlay
+# explicitly with SDKCONFIG_DEFAULTS.
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
@@ -8,6 +9,12 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_secure.csv"
 CONFIG_PARTITION_TABLE_OFFSET=0x10000
 CONFIG_PARTITION_TABLE_MD5=y
+
+# RSA Secure Boot v2 exists on ESP32 from revision v3.0 (ECO3) only. Without this
+# floor Kconfig cannot select v2, CONFIG_SECURE_BOOT_V2_ENABLED above is dropped
+# silently, and the build turns into Secure Boot v1 - which then demands a public
+# verification key at configure time, because v1 embeds it instead of a digest.
+CONFIG_ESP32_REV_MIN_3=y
 
 # The build does not hold signing keys: the app is signed with espsecure.py and
 # flashed with --encrypt by tools/cogitor_flash_secure.py after the build.

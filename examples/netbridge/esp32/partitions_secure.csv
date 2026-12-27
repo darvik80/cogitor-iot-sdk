@@ -1,5 +1,5 @@
-# 16 MB flash layout for a pre-provisioned ESP32-S3 board with
-# Secure Boot v2 + Flash Encryption (compatible with the ~0x9000 bootloader).
+# 16 MB flash layout for a pre-provisioned plain ESP32 (revision v3.0 or
+# newer) with Secure Boot v2 + Flash Encryption (compatible with the ~0x9000 bootloader).
 # Name,   Type, SubType, Offset,   Size,     Flags
 nvs,      data, nvs,     0x11000,  0x6000,
 phy_init, data, phy,     0x17000,  0x1000,
