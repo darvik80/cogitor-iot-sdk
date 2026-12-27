@@ -38,18 +38,29 @@ void enable_port_clock(Port port) noexcept
 #endif
 }
 
+// BSRR is one word: bits 0-15 set the pin, 16-31 reset it. CMSIS device headers
+// declare it as a 32-bit field, the legacy vendor header as two 16-bit halves, so
+// the writer is instantiated against the header actually supplied: only the taken
+// branch is compiled, and the register type must stay dependent for that to hold.
+template <class G>
+concept WideBsrr = requires (G& g) { g.BSRR; };
+
+template <class G>
+void write_bsrr(G* g, uint16_t mask, bool high) noexcept
+{
+    if constexpr (WideBsrr<G>) {
+        g->BSRR = high ? static_cast<uint32_t>(mask)
+                       : (static_cast<uint32_t>(mask) << 16);
+    } else if (high) {
+        g->BSRRL = mask;
+    } else {
+        g->BSRRH = mask;
+    }
+}
+
 void set_pin(GPIO_TypeDef* g, uint8_t pin, bool high) noexcept
 {
-#if defined(STM32H743xx)
-    const uint32_t mask = 1u << pin;
-    g->BSRR = high ? mask : (mask << 16);
-#else
-    if (high) {
-        g->BSRRL = static_cast<uint16_t>(1u << pin);
-    } else {
-        g->BSRRH = static_cast<uint16_t>(1u << pin);
-    }
-#endif
+    write_bsrr(g, static_cast<uint16_t>(1u << pin), high);
 }
 
 } // namespace

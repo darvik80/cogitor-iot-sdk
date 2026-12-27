@@ -58,7 +58,9 @@ target_include_directories(cogitor_port_stm32 SYSTEM PRIVATE ${COGITOR_STM32_CMS
 if(COGITOR_STM32_MCU STREQUAL "H743")
     target_compile_definitions(cogitor_port_stm32 PRIVATE STM32H743xx)
 elseif(COGITOR_STM32_MCU STREQUAL "F407")
-    target_compile_definitions(cogitor_port_stm32 PRIVATE STM32F4XX)
+    # STM32F4XX for the family-level vendor header, STM32F407xx for the
+    # per-device headers shipped by ST's cmsis_device_f4 package.
+    target_compile_definitions(cogitor_port_stm32 PRIVATE STM32F4XX STM32F407xx)
 else()
     message(FATAL_ERROR "Unsupported COGITOR_STM32_MCU='${COGITOR_STM32_MCU}' (expected H743 or F407)")
 endif()
