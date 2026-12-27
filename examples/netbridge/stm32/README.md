@@ -32,7 +32,14 @@ CMake-проект — так же, как продуктовая прошивк
 - `board/startup_h743.c`, `board/STM32H743VI.ld` — таблица векторов, `.data`/`.bss`/`.ccmram`,
   вектор инициализации конструкторов. `FLASH` ограничен 1920 КиБ, поэтому обрамляющий
   линкер **не может** положить код поверх сектора `0x081E0000` (DeviceSecrets/FlashConfig).
+- `iot/telemetry.{hpp,cpp}` — `hal::MetricsSource` для `app::MetricsService`: память,
+  netlink и Wi-Fi. Источник принимает снимок из обычной структуры через указатель на
+  функцию, поэтому ему не нужны ни сервисы, ни плата — кадр проверяется на хосте.
+- `iot/identity.{hpp,cpp}` — атрибуты устройства (`mcu`, `netlink`, `coreHz`,
+  `httpPort`, `tls`). Переполнение — `NoMem`, а не усечённый документ: он заменил бы
+  на платформе весь набор атрибутов мусором.
 - `net/tcp_listener.{hpp,cpp}` — `bind`/`accept` для lwIP-сокетов. В SDK нет абстракции
+
   слушающего сокета (`hal::Stream` — только клиент), и `hal::stm32::TcpStream` не умеет
   принимать уже установленное соединение, поэтому приём лежит здесь.
 - `web/status_page.{hpp,cpp}`, `web/web_routes.{hpp,cpp}` — рендер JSON-статуса и маршруты
@@ -108,6 +115,34 @@ Netlink по умолчанию — USART3 (`NETLINK_TRANSPORT=uart`); для SP
 (`COGITOR_EXAMPLE_*`), поэтому один собранный образ соответствует одной установке
 платформы. Это осознанный выбор: фолбэк «возьмём из flash, если не задано» означал бы,
 что прошивка может молча уйти на другой стенд.
+
+### Что уходит на платформу
+
+Кадр телеметрии собирает `app::MetricsService` (раз в 30 с): `uptimeSeconds` и всё,
+что добавляет `iot/telemetry.cpp`.
+
+| Группа | Ключи |
+| --- | --- |
+| Память | `freeHeap`, `minFreeHeap`, `totalHeap` |
+| Netlink | `linkReady`, `linkBaud`, `linkRxFrames`, `linkTxFrames`, `linkCrcErrors`, `linkOversize` |
+| Wi-Fi (после ассоциации) | `wifiConnected`, `wifiRssi`, `wifiChannel`, `wifiSsid`, `wifiIp` |
+
+Счётчики сессии (`connects`, `reconnects`, `connectFailures`, `disconnects`, `ntp*`,
+`uptimeMs`) публикует `app::IotService` отдельным кадром. Имена совпадают с теми, что
+уже отдаёт ESP32-демо, поэтому один дашборд читает оба узла.
+
+Двух вещей нет, и это не забывчивость: `largestFreeBlock` — `heap_4` не умеет
+отдавать максимальный свободный блок (в отличие от `heap_caps` на ESP32), а
+`bridgeHeapFree`/`bridgeHeapMin` требуют запроса к мосту, который блокирует до ответа,
+тогда как `NetLink` принадлежит задаче netlink.
+
+Атрибуты устройства публикует `iot/identity.cpp` — один раз при каждом входе в
+`online` (колбэк ставится до `bring_up()`, `app::IotService` вызывает его после своих
+`ota_version`/NTP): `mcu`, `netlink` (`spi2` или `usart3` — значение приходит из
+`NETLINK_TRANSPORT`, второго переключателя в примере нет), `coreHz`, `httpPort`, `tls`.
+`firmwareVersion` и `otaModule` добавляет сессия. `apps`, `features` и `transport`
+здесь не появятся: их публикует `ExtensionService`, а апплетов у этого узла нет —
+набор ключей это контракт, а не украшение карточки.
 
 ## Прошивка
 
@@ -221,6 +256,16 @@ ctest --test-dir build/host --output-on-failure
 (`"`, `\`, переводы строк, управляющие байты), границу вмещения scratch (ровно, на байт
 меньше, пусто), `200/404/405/HEAD`, toggle светодиода, `503` без источника статуса и
 `500`+счётчик отказов, когда статус не влез.
+
+`tests/test_stm32_telemetry.cpp` и `tests/test_stm32_identity.cpp` проверяют то, что
+видит платформа: кадр собирается так же, как его собирает `app::MetricsService`
+(открытый объект, `uptimeSeconds`, затем источник). Покрыты — блок памяти и netlink
+при выключенном Wi-Fi, счётчики кадра при `linkReady: false` (ровно тот случай, когда
+в них весь смысл), отсутствие Wi-Fi-ключей до ассоциации, опущенные пустые `wifiSsid`
+и `wifiIp`, экранирование SSID, отказ провайдера, источник без провайдера, точная
+граница переполнения кадра и worst-case по длине (32-байтный SSID, максимальные
+счётчики) против `MetricsService::kJsonBytes`; для атрибутов — точный документ,
+`tls:false`, пустые строки, экранирование и та же граница вмещения.
 
 ## CI
 

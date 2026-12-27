@@ -32,6 +32,12 @@ void board_console_write(const char* data, uint32_t len);
 /// FreeRTOS heap watermark, for the status page.
 uint32_t board_free_heap(void);
 
+/// Lowest free bytes the FreeRTOS heap has ever had, and its configured size.
+/// Telemetry reports all three: a node that is fine now but has grazed zero is
+/// a different problem from one with plenty of margin.
+uint32_t board_min_heap(void);
+uint32_t board_total_heap(void);
+
 /* mbedTLS glue: hands the library a static pool (no heap on this target) and
  * feeds its DRBG from the on-chip RNG. */
 bool mbedtls_port_init(void);

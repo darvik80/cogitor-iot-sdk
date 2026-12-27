@@ -33,6 +33,13 @@ which third-party sources to compile.
 - `board/startup_h743.c`, `board/STM32H743VI.ld` — vector table, `.data`/`.bss`/`.ccmram`,
   constructor loop. `FLASH` is capped at 1920 KiB, so the linker **cannot** place code over
   the `0x081E0000` sector (DeviceSecrets/FlashConfig).
+- `iot/telemetry.{hpp,cpp}` — the `hal::MetricsSource` handed to `app::MetricsService`:
+  memory, netlink and Wi-Fi. The source reads a snapshot from a plain struct through a
+  function pointer, so it needs neither the services nor a board, which is why the
+  frame is checked on the host.
+- `iot/identity.{hpp,cpp}` — the device attributes (`mcu`, `netlink`, `coreHz`,
+  `httpPort`, `tls`). Overflow returns `NoMem` rather than a shortened document: that
+  would replace the node's whole reported attribute set with garbage.
 - `net/tcp_listener.{hpp,cpp}` — `bind`/`accept` for lwIP sockets. The SDK has no listening
   socket abstraction (`hal::Stream` is client-only) and `hal::stm32::TcpStream` cannot adopt
   an already accepted connection, so accepting lives here.
@@ -110,6 +117,34 @@ logs `no platform CA`.
 The configuration strings reach the binary as compiler macros (`COGITOR_EXAMPLE_*`), so one
 built image corresponds to one platform installation. That is deliberate: a fallback of
 "read it from flash if unset" would let a firmware silently talk to a different stand.
+
+### What reaches the platform
+
+`app::MetricsService` builds one telemetry frame every 30 s: `uptimeSeconds` plus
+whatever `iot/telemetry.cpp` contributes.
+
+| Group | Keys |
+| --- | --- |
+| Memory | `freeHeap`, `minFreeHeap`, `totalHeap` |
+| Netlink | `linkReady`, `linkBaud`, `linkRxFrames`, `linkTxFrames`, `linkCrcErrors`, `linkOversize` |
+| Wi-Fi (after association) | `wifiConnected`, `wifiRssi`, `wifiChannel`, `wifiSsid`, `wifiIp` |
+
+The session counters (`connects`, `reconnects`, `connectFailures`, `disconnects`, `ntp*`,
+`uptimeMs`) are published by `app::IotService` in their own frame. The key names match the
+ones the ESP32 example already sends, so a single dashboard reads both nodes.
+
+Two things are missing on purpose: `largestFreeBlock`, because `heap_4` has no way to ask
+for the largest free block (ESP32's `heap_caps` does), and `bridgeHeapFree`/`bridgeHeapMin`,
+because querying the bridge blocks until it answers while `NetLink` belongs to the netlink
+task.
+
+`iot/identity.cpp` publishes the attributes — once per transition into `online` (the
+callback is installed before `bring_up()` and `app::IotService` chains it after its own
+`ota_version`/NTP work): `mcu`, `netlink` (`spi2` or `usart3`, read back from
+`NETLINK_TRANSPORT` instead of a second switch), `coreHz`, `httpPort`, `tls`. The session
+adds `firmwareVersion` and `otaModule`. `apps`, `features` and `transport` will not appear
+here: `ExtensionService` publishes those, and this node has no applets — a key set is a
+contract, not decoration on a device card.
 
 ## Flashing
 
@@ -219,6 +254,16 @@ ctest --test-dir build/host --output-on-failure
 newlines, control bytes), the scratch-fit boundary (exact, one byte short, empty),
 `200/404/405/HEAD`, the LED toggle, `503` with no status source installed, and the
 `500` plus rejection counter when the status does not fit.
+
+`tests/test_stm32_telemetry.cpp` and `tests/test_stm32_identity.cpp` cover what the
+platform sees. The frame is built exactly the way `app::MetricsService` builds it (open
+object, `uptimeSeconds`, then the source), and the cases are: memory and netlink with Wi-Fi
+off, the counters while `linkReady` is false — the case where they are the whole story —
+absent Wi-Fi keys before association, empty `wifiSsid`/`wifiIp` left out, SSID escaping, a
+provider that refuses, a source with no provider, the exact frame-overflow boundary, and a
+worst-case frame (32-byte SSID, widest counters) against `MetricsService::kJsonBytes`. The
+attributes get the exact document, `tls:false`, empty strings, escaping, and the same
+fit boundary.
 
 ## CI
 

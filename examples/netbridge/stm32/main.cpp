@@ -34,6 +34,8 @@
 
 #include "board/board.h"
 #include "board/platform_ca.hpp"
+#include "iot/identity.hpp"
+#include "iot/telemetry.hpp"
 #include "net/tcp_listener.hpp"
 #include "netbridge_example_app.hpp"
 #include "web/web_routes.hpp"
@@ -71,6 +73,7 @@ namespace {
 using namespace cogitor;
 
 constexpr std::string_view kFwVersion = COGITOR_EXAMPLE_FW_VERSION;
+constexpr std::string_view kMcu = "STM32H743VIT6";
 constexpr uint16_t kHttpPort = static_cast<uint16_t>(COGITOR_EXAMPLE_HTTP_PORT);
 
 /* 1883 is not a TLS port: accepting it here would mean plaintext credentials with
@@ -188,6 +191,65 @@ private:
 
 Node g_node;
 
+/* ---- telemetry ------------------------------------------------------------ */
+
+/* The source only sees string_views, so the bytes behind them have to outlive
+ * write(); static buffers that the app task alone touches, which is the same
+ * no-lock rule the status page uses. */
+char g_tlm_ssid[33] = {};
+char g_tlm_ip[16] = {};
+
+bool fill_telemetry(cogitor_example::Telemetry& t) noexcept
+{
+    t.heap_free = board_free_heap();
+    t.heap_min_free = board_min_heap();
+    t.heap_total = board_total_heap();
+
+    if (g_netbridge != nullptr) {
+        t.link_ready = g_netbridge->ready();
+        t.link_baud = g_netbridge->baud();
+        const app::NetbridgeLinkStats ls = g_netbridge->link_stats();
+        t.link_rx_frames = ls.rx_frames;
+        t.link_tx_frames = ls.tx_frames;
+        t.link_crc_errors = ls.crc_errors;
+        t.link_oversize = ls.oversize;
+
+        app::NetbridgeWifiStatus wifi;
+        if (g_netbridge->wifi_status(wifi)) {
+            t.wifi_associated = wifi.associated;
+            t.wifi_rssi = wifi.rssi;
+            t.wifi_channel = wifi.channel;
+            t.wifi_ssid = keep(g_tlm_ssid, sizeof(g_tlm_ssid), wifi.ssid);
+        }
+    }
+
+    if (hal::net_up()) {
+        const Result<hal::IpAddress> ip = hal::net_ip();
+        if (ip) {
+            t.wifi_ip = keep(g_tlm_ip, sizeof(g_tlm_ip), ip.value().c_str());
+        }
+    }
+    return true;
+}
+
+cogitor_example::TelemetrySource g_telemetry{&fill_telemetry};
+
+/* ---- reported attributes -------------------------------------------------- */
+
+/* Nothing here moves while the node runs - silicon, wiring, the clock the board
+ * layer configured - so it is rendered once and re-sent on every connect, which
+ * also repairs the platform-side record after an attribute wipe. */
+alignas(4) char g_identity_json[192] = {};
+std::string_view g_identity;
+iot::Session* g_session = nullptr;
+
+void publish_identity() noexcept
+{
+    if (g_session != nullptr && !g_identity.empty()) {
+        (void)g_session->attribute_report(g_identity);
+    }
+}
+
 /* ---- platform task -------------------------------------------------------- */
 
 void app_task(void* /*arg*/)
@@ -230,6 +292,26 @@ void app_task(void* /*arg*/)
         hal::log_write(hal::LogLevel::Error, "app", "service setup failed");
         vTaskDelete(nullptr);
         return;
+    }
+
+    /* Registered before bring-up so the very first frame carries them; a source
+     * added later would be missing from the one published on connect. */
+    if (example.metrics().add_source(g_telemetry) != Status::Ok) {
+        hal::log_write(hal::LogLevel::Error, "app", "metrics source refused");
+    }
+
+    static const cogitor_example::Identity kIdentity{
+        kMcu, COGITOR_EXAMPLE_NETLINK, board_sysclk_hz(), kHttpPort, true};
+    const Result<std::size_t> identity = cogitor_example::render_identity(
+        kIdentity, {g_identity_json, sizeof(g_identity_json)});
+    if (identity) {
+        g_identity = {g_identity_json, identity.value()};
+        g_session = &example.session();
+        /* app::IotService chains whatever callback it finds here and runs it after
+         * its own online work, so the report goes out on a usable session. */
+        example.session().on_online = fn<&publish_identity>();
+    } else {
+        hal::log_write(hal::LogLevel::Error, "iot", "identity does not fit in 192 B");
     }
 
     static app::NetbridgeStm32 netbridge;
@@ -301,7 +383,7 @@ void web_task(void* /*arg*/)
         const uint32_t now = static_cast<uint32_t>(hal::now_ms());
         if (now - last_beat >= 5000u) {
             last_beat = now;
-            char beat[64] = {};
+            char beat[96] = {};
             const Result<hal::IpAddress> addr = hal::net_ip();
             std::snprintf(beat, sizeof(beat), "beat link=%u net=%u ip=%s",
                           g_netbridge != nullptr && g_netbridge->ready(),
@@ -318,9 +400,10 @@ void web_task(void* /*arg*/)
                     prev_fail = f;
                     if (f != Status::Ok) {
                         char why[48] = {};
-                        std::snprintf(why, sizeof(why), "connect failed: %s tries=%u",
+                        std::snprintf(why, sizeof(why), "connect failed: %s tries=%lu",
                                       cogitor::status_name(f),
-                                      g_iot->stats().connect_failures);
+                                      static_cast<unsigned long>(
+                                          g_iot->stats().connect_failures));
                         hal::log_write(hal::LogLevel::Warn, "iot", std::string_view{why});
                     }
                 }

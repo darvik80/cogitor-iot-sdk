@@ -243,6 +243,8 @@ add_executable(netbridge_stm32
     board/board.cpp
     board/mbedtls_port.cpp
     board/startup_h743.c
+    iot/identity.cpp
+    iot/telemetry.cpp
     net/tcp_listener.cpp
     web/status_page.cpp
     web/web_routes.cpp)
@@ -259,6 +261,17 @@ target_include_directories(netbridge_stm32 PRIVATE
 target_include_directories(netbridge_stm32 SYSTEM PRIVATE
     "${COGITOR_STM32_CMSIS_INCLUDE_DIRS}")
 target_compile_definitions(netbridge_stm32 PRIVATE STM32H743xx)
+
+# Which physical link the bridge hangs off, reported as a device attribute. Read
+# back from the netbridge integration instead of a second example-level switch:
+# two knobs that can disagree would make the attribute a guess.
+if(NETLINK_TRANSPORT STREQUAL "spi")
+    set(_cogitor_example_netlink "spi2")
+else()
+    set(_cogitor_example_netlink "usart3")
+endif()
+target_compile_definitions(netbridge_stm32 PRIVATE
+    COGITOR_EXAMPLE_NETLINK="${_cogitor_example_netlink}")
 
 target_link_libraries(netbridge_stm32 PRIVATE
     cogitor::app

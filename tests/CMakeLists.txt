@@ -69,6 +69,15 @@ if(TARGET cogitor::http)
         "${CMAKE_SOURCE_DIR}/examples/netbridge/stm32/web/web_routes.cpp")
     list(APPEND COGITOR_EXTRA_TEST_INCLUDES "${CMAKE_SOURCE_DIR}/examples/netbridge/stm32")
 endif()
+# The example's platform-visible surface: a MetricsSource and the reported-attribute
+# document, both plain data in and JSON out, so the frame the broker receives is
+# pinned without a board attached.
+list(APPEND COGITOR_EXTRA_TEST_SOURCES
+    test_stm32_telemetry.cpp
+    test_stm32_identity.cpp
+    "${CMAKE_SOURCE_DIR}/examples/netbridge/stm32/iot/telemetry.cpp"
+    "${CMAKE_SOURCE_DIR}/examples/netbridge/stm32/iot/identity.cpp")
+list(APPEND COGITOR_EXTRA_TEST_INCLUDES "${CMAKE_SOURCE_DIR}/examples/netbridge/stm32")
 if(TARGET cogitor::ota)
     list(APPEND COGITOR_EXTRA_TEST_SOURCES test_ota.cpp)
     list(APPEND COGITOR_EXTRA_TEST_LIBS cogitor::ota)

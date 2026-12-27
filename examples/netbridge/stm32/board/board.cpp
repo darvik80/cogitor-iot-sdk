@@ -221,6 +221,18 @@ extern "C" uint32_t board_free_heap(void)
     return static_cast<uint32_t>(xPortGetFreeHeapSize());
 }
 
+extern "C" uint32_t board_min_heap(void)
+{
+    return static_cast<uint32_t>(xPortGetMinimumEverFreeHeapSize());
+}
+
+extern "C" uint32_t board_total_heap(void)
+{
+    /* The configured pool, not a runtime query: this kernel copy (V11.1.0) predates
+     * xPortGetTotalHeapSize(), and with heap_4 the size never changes anyway. */
+    return configTOTAL_HEAP_SIZE;
+}
+
 /* ---- newlib / FreeRTOS failure paths -------------------------------------- */
 
 extern "C" {
