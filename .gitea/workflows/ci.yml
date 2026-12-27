@@ -195,3 +195,134 @@ jobs:
             "${CMSIS_ARGS}" ${PSRAM_ARGS}
       - name: Build
         run: cmake --build build --parallel "$(nproc)"
+
+  # examples/netbridge/stm32 is a standalone project that compiles FreeRTOS, lwIP
+  # sockets, mbedTLS and the netbridge STM32 host itself from source, so it doubles
+  # as the SDK's integration test for those trees: they must be complete and
+  # unpatched, which is why they are fetched here rather than reused from a trimmed
+  # working copy. No board is attached, so the gate is a clean configure, cross
+  # compile and link, plus the two properties the image must not lose: TLS really is
+  # compiled in, and nothing reaches the provisioning sector.
+  stm32-netbridge-example:
+    name: stm32 netbridge example
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # The vendor trees are cloned from github.com even here: this runner mirrors
+      # only the netbridge repository, and the point of the job is that the example
+      # builds against pristine upstream sources.
+      FREE_RTOS_REF: V11.1.0
+      LWIP_REF: STABLE-2_2_0_RELEASE
+      MBEDTLS_REF: v3.6.8
+      CMSIS_CORE_REF: master
+      CMSIS_DEVICE_REF: master
+      NETBRIDGE_URL: ${{ github.server_url }}/darvik/cogitor-netbridge.git
+      NETBRIDGE_REF: master
+      # DeviceSecrets/FlashConfig live in the first 128 KiB sector above this
+      # address; the linker script caps FLASH at it, and this job re-checks that.
+      PROVISIONING_SECTOR: 0x081E0000
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Arm toolchain
+        run: |
+          set -e
+          if command -v arm-none-eabi-g++ >/dev/null && command -v ninja >/dev/null \
+             && command -v python3 >/dev/null && command -v openssl >/dev/null; then exit 0; fi
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-newlib ninja-build cmake python3 openssl
+      - name: Fetch the vendor trees
+        run: |
+          git clone --depth 1 --branch "$FREE_RTOS_REF" \
+            https://github.com/FreeRTOS/FreeRTOS-Kernel.git deps/freertos
+          git clone --depth 1 --branch "$LWIP_REF" \
+            https://github.com/lwip-tcpip/lwip.git deps/lwip
+          git clone --depth 1 --branch "$MBEDTLS_REF" \
+            https://github.com/Mbed-TLS/mbedtls.git deps/mbedtls
+          git clone --depth 1 --branch "$CMSIS_CORE_REF" \
+            https://github.com/STMicroelectronics/cmsis_core.git deps/cmsis_core
+          git clone --depth 1 --branch "$CMSIS_DEVICE_REF" \
+            https://github.com/STMicroelectronics/cmsis_device_h7.git deps/cmsis_device_h7
+          git clone --depth 1 --branch "$NETBRIDGE_REF" "$NETBRIDGE_URL" netbridge
+      # No token, no Wi-Fi credentials and no real CA: the build is the subject, and
+      # the example configures without them (the node then logs that the platform is
+      # not provisioned rather than connecting, which is the CI image's intent).
+      - name: Create a throwaway platform CA
+        run: |
+          cat > ca.cnf <<'EOF'
+          [req]
+          distinguished_name = dn
+          x509_extensions = v3_ca
+          prompt = no
+          [dn]
+          CN = cogitor-ci-ca
+          [v3_ca]
+          basicConstraints = critical, CA:TRUE
+          keyUsage = critical, keyCertSign, cRLSign
+          subjectKeyIdentifier = hash
+          EOF
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -pkeyopt ec_param_enc:named_curve -keyout /tmp/ci-ca.key \
+            -out ci-ca.pem -days 3 -nodes -config ca.cnf
+      - name: Configure
+        env:
+          # The list separator is a shell metacharacter, so it travels as an
+          # environment value and is quoted at use.
+          CMSIS_ARGS: -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS=${{ github.workspace }}/deps/cmsis_core/CMSIS/Core/Include;${{ github.workspace }}/deps/cmsis_device_h7/Include
+        run: >
+          cmake -S examples/netbridge/stm32 -B build-example -G Ninja
+          "${CMSIS_ARGS}"
+          -DCOGITOR_FREERTOS_DIR=${GITHUB_WORKSPACE}/deps/freertos
+          -DCOGITOR_LWIP_DIR=${GITHUB_WORKSPACE}/deps/lwip
+          -DCOGITOR_MBEDTLS_DIR=${GITHUB_WORKSPACE}/deps/mbedtls
+          -DCOGITOR_NETBRIDGE_DIR=${GITHUB_WORKSPACE}/netbridge
+          -DCOGITOR_EXAMPLE_HOST=iot.example.test
+          -DCOGITOR_EXAMPLE_PRODUCT_ID=Main
+          -DCOGITOR_EXAMPLE_DEVICE_ID=ci
+          -DCOGITOR_EXAMPLE_CA_FILE=${GITHUB_WORKSPACE}/ci-ca.pem
+      - name: Build
+        run: cmake --build build-example --parallel "$(nproc)"
+      - name: Assert the flash images
+        run: |
+          test -s build-example/netbridge_stm32.elf
+          test -s build-example/netbridge_stm32.bin
+          test -s build-example/netbridge_stm32.hex
+      # A CA of any trust works here, and one is required for this check to mean
+      # anything: with an empty platform CA the compiler proves app_task returns early,
+      # so the whole TLS stack is dead-code eliminated and the image still links clean.
+      # Dropping COGITOR_STM32_TLS looks identical unless the handshake is looked for.
+      - name: Assert TLS is compiled in
+        run: |
+          arm-none-eabi-nm build-example/netbridge_stm32.elf > symbols.txt
+          grep -q "mbedtls_ssl_handshake$" symbols.txt
+          grep -q "mbedtls_x509_crt_parse$" symbols.txt
+          grep -q "mbedtls_tls.cpp.obj" build-example/netbridge_stm32.map
+      - name: Assert the image keeps out of the provisioning sector
+        env:
+          ELF: build-example/netbridge_stm32.elf
+        run: |
+          python3 - "$ELF" "$PROVISIONING_SECTOR" <<'PY'
+          import subprocess, sys
+
+          elf, limit = sys.argv[1], int(sys.argv[2], 16)
+          out = subprocess.run(["arm-none-eabi-readelf", "-lW", elf],
+                               capture_output=True, text=True, check=True).stdout
+          top = 0
+          for line in out.splitlines():
+              fields = line.split()
+              if len(fields) < 6 or fields[0] != "LOAD":
+                  continue
+              # LOAD <off> <vaddr> <paddr> <filesz> <memsz>; the .data image is placed
+              # in flash as a load address above .text, so both addresses count. RAM
+              # segments have a zero file size and occupy no flash.
+              vaddr, paddr, filesz = (int(fields[i], 16) for i in (2, 3, 4))
+              for base in (vaddr, paddr):
+                  if filesz and 0x08000000 <= base < 0x08100000:
+                      top = max(top, base + filesz)
+          if not top:
+              sys.exit("no flash LOAD segment in " + elf)
+          print("image top: 0x%08X, provisioning sector: 0x%08X" % (top, limit))
+          if top > limit:
+              sys.exit("image overruns the DeviceSecrets/FlashConfig sector")
+          PY

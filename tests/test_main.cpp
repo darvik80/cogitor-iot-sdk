@@ -24,6 +24,8 @@ void thingsboard();
 #endif
 #ifdef COGITOR_TEST_HTTP
 void http();
+void stm32_web();
+void stm32_log_ring();
 #endif
 #ifdef COGITOR_TEST_OTA
 void ota();
@@ -67,6 +69,8 @@ int main()
 #endif
 #ifdef COGITOR_TEST_HTTP
     tests::http();
+    tests::stm32_web();
+    tests::stm32_log_ring();
 #endif
 #ifdef COGITOR_TEST_OTA
     tests::ota();

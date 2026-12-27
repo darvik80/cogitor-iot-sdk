@@ -54,10 +54,20 @@ endif()
 set(COGITOR_EXTRA_TEST_SOURCES "")
 set(COGITOR_EXTRA_TEST_LIBS "")
 set(COGITOR_EXTRA_TEST_DEFS "")
+set(COGITOR_EXTRA_TEST_INCLUDES "")
 if(TARGET cogitor::http)
-    list(APPEND COGITOR_EXTRA_TEST_SOURCES test_http.cpp)
     list(APPEND COGITOR_EXTRA_TEST_LIBS cogitor::http)
     list(APPEND COGITOR_EXTRA_TEST_DEFS COGITOR_TEST_HTTP=1)
+    list(APPEND COGITOR_EXTRA_TEST_SOURCES test_http.cpp)
+    # The STM32 example's web layer is board-free by design: the renderer takes a
+    # struct and the routes take hal::Stream, so the firmware's status page is
+    # tested here instead of on hardware that may not be attached.
+    list(APPEND COGITOR_EXTRA_TEST_SOURCES
+        test_stm32_web.cpp
+        test_stm32_log_ring.cpp
+        "${CMAKE_SOURCE_DIR}/examples/netbridge/stm32/web/status_page.cpp"
+        "${CMAKE_SOURCE_DIR}/examples/netbridge/stm32/web/web_routes.cpp")
+    list(APPEND COGITOR_EXTRA_TEST_INCLUDES "${CMAKE_SOURCE_DIR}/examples/netbridge/stm32")
 endif()
 if(TARGET cogitor::ota)
     list(APPEND COGITOR_EXTRA_TEST_SOURCES test_ota.cpp)
@@ -110,7 +120,8 @@ add_executable(cogitor_tests
     ${COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES})
 target_include_directories(cogitor_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/ports/stm32/include"
-    "${CMAKE_SOURCE_DIR}/ports/esp32/include")
+    "${CMAKE_SOURCE_DIR}/ports/esp32/include"
+    ${COGITOR_EXTRA_TEST_INCLUDES})
 target_link_libraries(cogitor_tests PRIVATE
     cogitor::app
     cogitor::port_host
@@ -164,7 +175,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(cogitor_tests_linux PRIVATE
         "${CMAKE_SOURCE_DIR}/ports/host/include"
         "${CMAKE_SOURCE_DIR}/ports/stm32/include"
-        "${CMAKE_SOURCE_DIR}/ports/esp32/include")
+        "${CMAKE_SOURCE_DIR}/ports/esp32/include"
+        ${COGITOR_EXTRA_TEST_INCLUDES})
     target_link_libraries(cogitor_tests_linux PRIVATE
         cogitor::app
         cogitor::port_linux

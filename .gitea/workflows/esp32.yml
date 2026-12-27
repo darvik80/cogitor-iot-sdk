@@ -19,6 +19,7 @@ on:
       - "src/**"
       - "ports/**"
       - "examples/**"
+      - "cmake/**"
       - "tools/ci/**"
       - "CMakeLists.txt"
       - ".gitea/workflows/esp32.yml"
@@ -31,8 +32,6 @@ concurrency:
 
 env:
   IDF_IMAGE: espressif/idf:release-v5.5
-  NETBRIDGE_URL: https://github.com/darvik80/netbridge.git
-  NETBRIDGE_REF: master
 
 jobs:
   # Same profiles and the same assertions as the GitHub workflow; the profiles
@@ -120,6 +119,13 @@ jobs:
     # This example is a plain ESP32, unlike the garland matrix.
     env:
       IDF_TARGET: esp32
+      # netbridge lives on this instance too, so the example builds against the copy
+      # the runner can reach without leaving the LAN. github.server_url is the
+      # address the runner was told to talk to, so nothing here names a host and the
+      # job follows the instance it runs on. The repository is public, which matters:
+      # this instance hands jobs no token, so a private source could not be cloned.
+      NETBRIDGE_URL: ${{ github.server_url }}/darvik/cogitor-netbridge.git
+      NETBRIDGE_REF: master
     steps:
       - uses: actions/checkout@v4
       - name: Fetch the netbridge repository
@@ -135,3 +141,19 @@ jobs:
       - name: Assert the example was built for its own chip
         working-directory: examples/netbridge/esp32
         run: grep -q '^CONFIG_IDF_TARGET="esp32"$' build/sdkconfig
+      # An overlay Kconfig cannot satisfy is dropped without failing the build, and the
+      # plain ESP32 is exactly that case: RSA Secure Boot v2 needs a revision floor of
+      # v3.0, and without it the profile resolves to v1 - which then wants a public
+      # verification key the repository deliberately does not hold. Grep the resolved
+      # sdkconfig, because the build succeeding proves nothing about which scheme ran.
+      - name: Assert the secure profile took effect
+        working-directory: examples/netbridge/esp32
+        run: |
+          grep -q "^CONFIG_ESP32_REV_MIN=3$" build/sdkconfig
+          grep -q "^CONFIG_SECURE_BOOT=y" build/sdkconfig
+          grep -q "^CONFIG_SECURE_BOOT_V2_ENABLED=y" build/sdkconfig
+          grep -q "^CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y" build/sdkconfig
+          grep -q "^# CONFIG_SECURE_BOOT_V1_ENABLED is not set$" build/sdkconfig
+          grep -q "^CONFIG_SECURE_FLASH_ENC_ENABLED=y" build/sdkconfig
+          grep -q "^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions_secure.csv\"" build/sdkconfig
+          test -f build/partition_table/partition-table.bin

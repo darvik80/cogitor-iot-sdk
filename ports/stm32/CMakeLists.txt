@@ -10,10 +10,11 @@ option(COGITOR_STM32_LWIP_SOCKETS "Compile lwIP socket TcpStream/UdpDatagram and
 set(COGITOR_STM32_LWIP_INCLUDE_DIRS "" CACHE STRING
     "lwIP include dirs (core include, arch, lwipopts.h) required with COGITOR_STM32_LWIP_SOCKETS=ON")
 option(COGITOR_STM32_DTLS "Compile mbedTLS PSK DTLS datagram for STM32" OFF)
+option(COGITOR_STM32_TLS "Compile mbedTLS TLS 1.2 client stream for STM32" OFF)
 set(COGITOR_MBEDTLS_INCLUDE_DIRS "" CACHE STRING
-    "Semicolon-separated mbedTLS include dirs required with COGITOR_STM32_DTLS=ON")
+    "Semicolon-separated mbedTLS include dirs required with COGITOR_STM32_DTLS/TLS=ON")
 set(COGITOR_MBEDTLS_LIBRARIES "" CACHE STRING
-    "mbedTLS libraries/targets linked by the STM32 port when COGITOR_STM32_DTLS=ON")
+    "mbedTLS libraries/targets linked by the STM32 port when COGITOR_STM32_DTLS/TLS=ON")
 
 if(NOT COGITOR_STM32_CMSIS_INCLUDE_DIRS)
     message(FATAL_ERROR "COGITOR_STM32_CMSIS_INCLUDE_DIRS is required for ports/stm32")
@@ -45,6 +46,13 @@ if(COGITOR_STM32_DTLS)
         message(FATAL_ERROR "COGITOR_MBEDTLS_INCLUDE_DIRS is required with COGITOR_STM32_DTLS=ON")
     endif()
     list(APPEND _cogitor_stm32_sources ${CMAKE_CURRENT_SOURCE_DIR}/../common/mbedtls_dtls.cpp)
+endif()
+
+if(COGITOR_STM32_TLS)
+    if(NOT COGITOR_MBEDTLS_INCLUDE_DIRS)
+        message(FATAL_ERROR "COGITOR_MBEDTLS_INCLUDE_DIRS is required with COGITOR_STM32_TLS=ON")
+    endif()
+    list(APPEND _cogitor_stm32_sources ${CMAKE_CURRENT_SOURCE_DIR}/../common/mbedtls_tls.cpp)
 endif()
 
 add_library(cogitor_port_stm32 STATIC ${_cogitor_stm32_sources})
@@ -83,7 +91,7 @@ if(COGITOR_STM32_LWIP_SOCKETS)
     target_include_directories(cogitor_port_stm32 SYSTEM PRIVATE ${COGITOR_STM32_LWIP_INCLUDE_DIRS})
 endif()
 
-if(COGITOR_STM32_DTLS)
+if(COGITOR_STM32_DTLS OR COGITOR_STM32_TLS)
     target_include_directories(cogitor_port_stm32 SYSTEM PRIVATE ${COGITOR_MBEDTLS_INCLUDE_DIRS})
     if(COGITOR_MBEDTLS_LIBRARIES)
         target_link_libraries(cogitor_port_stm32 PUBLIC ${COGITOR_MBEDTLS_LIBRARIES})

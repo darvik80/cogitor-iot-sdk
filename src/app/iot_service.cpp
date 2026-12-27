@@ -173,10 +173,12 @@ void IotService::attempt_connect(uint32_t now) noexcept
     }
     if (st == Status::Ok) {
         transport_active_ = true;
+        last_connect_status_ = Status::Ok;
         retry_delay_ms_ = opts_.retry_min_ms;
         next_retry_ms_ = 0;
         return;
     }
+    last_connect_status_ = st;
     ++stats_.connect_failures;
     const uint32_t delay = retry_delay_ms_;
     next_retry_ms_ = now + delay;
@@ -286,6 +288,7 @@ void IotService::on_online() noexcept
         return;
     }
     const uint32_t now = now_ms();
+    last_connect_status_ = Status::Ok;
     if (stats_.connects > 0u) {
         ++stats_.reconnects;
     }

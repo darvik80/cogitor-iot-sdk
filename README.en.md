@@ -38,7 +38,7 @@ flowchart LR
 - **Platform extensions (applets).** `extensions::ExtensionService` publishes the device application list in the attributes (`features: ["extensions","rpc"]`, `transport`, `apps`) and serves the `extension` RPC (`list`, `info`, `config-get`, `config-set`, `start`, `stop`, `restart`, `transport.set`, `status`). A manifest describes the configuration fields for the platform UI, and `set_config` persists changes into `hal::Storage`. Desired attributes keyed by extension name go through the same path as `config-set`, and the result is reported back (`on_attribute_update` is wired to `Session`). The extra is enabled with `COGITOR_EXTRA_EXTENSIONS`.
 - **SPI display extra.** `display::Lcd` is an RGB565 panel driver for GC9A01 and ST7789 over `hal::Spi`/`hal::Gpio`: controller initialization, windowing and clipping, fills, bitmaps, pixels, 8×8 font text, batched transfer through a fixed buffer, RGB565 and Bayer dithering. `display::esp32::Esp32Lcd` is an ESP32 board wrapper that takes pins and controller from Kconfig/menuconfig. The extra is enabled with `COGITOR_EXTRA_DISPLAY`.
 - **Native build configuration.** For ESP-IDF the SDK ships the component set `ports/esp32/components/cogitor-*`; a new ESP-IDF project adds the `ports/esp32/components` directory through `EXTRA_COMPONENT_DIRS`, declares the `cogitor-*` components it needs in `REQUIRES`, and configures options with the standard `idf.py menuconfig` (the `Cogitor IoT SDK` menu from `Kconfig.projbuild`). For host/Linux/STM32 the same `COGITOR_*` set is used as ordinary CMake options: interactively via `ccmake`/`cmake-gui`, or through `CMakePresets.json` presets. No Python wrapper is needed.
-- **Flashing ESP32 with Secure Boot / Flash Encryption.** For an ESP32-S3 board already moved to Secure Boot v2 + Flash Encryption there is an optional `sdkconfig.defaults.secure` profile with a matching `partitions_secure.csv` partition table, plus the portable `tools/cogitor_flash_secure.py`: key-to-digest verification, RSA-PSS signing, signature verification and writing the application into the OTA partition with `--no-stub --encrypt`. Regular boards keep building and flashing with plain `idf.py flash`.
+- **Flashing ESP32 with Secure Boot / Flash Encryption.** For an ESP32 board already moved to Secure Boot v2 + Flash Encryption there is an optional `sdkconfig.defaults.secure` profile with a matching `partitions_secure.csv` partition table, plus the portable `tools/cogitor_flash_secure.py`: key-to-digest verification, RSA-PSS signing, signature verification and writing the application into the OTA partition with `--no-stub --encrypt`. Regular boards keep building and flashing with plain `idf.py flash`.
 - **Ports and integrations.** A deterministic host port for tests, a Linux port, STM32 (CMSIS, FreeRTOS, lwIP), an ESP-IDF component, and netbridge for the STM32/ESP32 network link.
 
 ## Quick start
@@ -98,21 +98,25 @@ project(my_device)
 
 In `main/CMakeLists.txt` the project lists the components it needs in `REQUIRES` (for example `cogitor-core cogitor-iot cogitor-app cogitor-esp32`), and `main/` may hold its own `Kconfig.projbuild` with firmware options. Networking is taken over by the port as well: `hal::esp32::WifiSta` brings up the STA interface (`esp_netif`, event loop, automatic reconnection), and `hal::wait_link(link, timeout_ms)` waits for an IP address — the application never has to touch `esp_wifi` directly. Extra, subsystem and buffer selection happens in `idf.py menuconfig` under the `Cogitor IoT SDK` menu (`Extras and filesystems`, `Memory and buffers`, `LED strip and garland`, `SPI LCD display`); with SPIRAM enabled, `CONFIG_COGITOR_PREFER_PSRAM` and `CONFIG_COGITOR_PSRAM_BSS` appear in `Memory and buffers`. For the garland enable `CONFIG_COGITOR_EXTRA_GARLAND` and `CONFIG_COGITOR_EXTRA_EXTENSIONS`. A complete example of such a project is [`examples/cogitor-iot-garland`](examples/cogitor-iot-garland/README.md) (Russian): connecting to the IoT platform over MQTT/TLS and driving blinking strips (GPIO16 × 8 and GPIO17 × 8) from the platform through the `extension` RPC.
 
-### ESP32-S3 with Secure Boot / Flash Encryption
+### ESP32 with Secure Boot / Flash Encryption
 
 Secure Boot is not required by the SDK: a regular board builds with `sdkconfig.defaults` and flashes through `idf.py flash`. If the board has already been moved to Secure Boot v2 + Flash Encryption and runs in Secure Download Mode, plain `idf.py flash` no longer works — you need a signed image written with `--encrypt`. The ready build profile and partition table live in `examples/netbridge/esp32/sdkconfig.defaults.secure` and `examples/netbridge/esp32/partitions_secure.csv` (16 MB flash, `ota_0`/`ota_1` partitions at offset `0x20000`, partition table at `0x10000`).
 
-Building the application for ESP32-S3 with this profile:
+The profile is written for a plain ESP32: RSA Secure Boot v2 exists only on silicon revision v3.0 (ECO3) or newer, which is why it sets `CONFIG_ESP32_REV_MIN_3=y`. Without that floor Kconfig cannot select v2, `CONFIG_SECURE_BOOT_V2_ENABLED` is dropped silently, and the build turns into Secure Boot v1 - which then demands a public verification key at configure time, because v1 embeds the key instead of a digest. On ESP32-S3 the line is neither needed (RSA v2 is always available) nor a valid symbol there; the garland profile is separate, in `examples/cogitor-iot-garland/sdkconfig.defaults.secure`.
+
+Building the application for a plain ESP32 with this profile:
 
 ```bash
 cd examples/netbridge/esp32
 idf.py -B ../../../build/esp32-secure \
   -D COGITOR_NETBRIDGE_DIR=<path-to-netbridge> \
   -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.secure" \
-  set-target esp32s3
+  set-target esp32
 idf.py -B ../../../build/esp32-secure build
 cd ../../..
 ```
+
+`sdkconfig.defaults*` only seed a *new* `sdkconfig`: an existing file wins, which is why CI points `SDKCONFIG` at the build directory rather than the example root.
 
 The profile enables `CONFIG_SECURE_BOOT` and `CONFIG_SECURE_FLASH_ENC_ENABLED`, but it stores no keys and does not sign the image automatically: the build produces a normal `unsigned` app, and signing plus flashing are done by a separate tool:
 
@@ -136,10 +140,38 @@ Run the command from the ESP-IDF environment (then `IDF_PATH` and `IDF_PYTHON_EN
 
 The tool updates only the app partition and does **not** touch the bootloader or the partition table; updating those requires a separate signed procedure. The Secure Boot, Flash Encryption and Secure Download Mode eFuse bits are irreversible: **the board cannot be reset back to a normal unprotected mode**. Without a key matching the programmed digest the board will not accept a new image; losing both keys means UART reflashing is no longer possible. Private keys and digests are kept outside the repository and are never committed.
 
+### STM32H743: MQTTS and a built-in status page
+
+`examples/netbridge/stm32` is a standalone CMake project (a product firmware attaches the SDK the
+same way): the node reaches the platform over **MQTTS** (TLS 1.2, pinned platform CA) through an
+ESP32 netbridge on USART3 or SPI2, and at the same time serves its own status page over HTTP on
+port 80. TLS is not optional: port 1883 is rejected by a `static_assert`, and with no CA the node
+refuses to connect instead of silently falling back to plaintext. The
+`cogitor::hal::mbedtls::TlsStream` port is enabled with `COGITOR_STM32_TLS=ON`; the HAL has no
+listening-socket abstraction, so `bind`/`accept` live in `net/tcp_listener.hpp`.
+
+```bash
+cmake -S examples/netbridge/stm32 -B build/stm32-netbridge -G Ninja   -DARM_GNU_TOOLCHAIN_PATH=<arm-none-eabi>   -DCOGITOR_FREERTOS_DIR=<FreeRTOS-Kernel> -DCOGITOR_LWIP_DIR=<lwip>   -DCOGITOR_MBEDTLS_DIR=<mbedtls>   -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS="<cmsis>/h7;<cmsis>"   -DCOGITOR_NETBRIDGE_DIR=<netbridge>   -DCOGITOR_EXAMPLE_HOST=<host> -DCOGITOR_EXAMPLE_PRODUCT_ID=Main   -DCOGITOR_EXAMPLE_DEVICE_ID=<device> -DCOGITOR_EXAMPLE_CA_FILE=<ca.pem>
+cmake --build build/stm32-netbridge            # .elf/.bin/.hex + sizes
+cmake --build build/stm32-netbridge --target flash
+```
+
+The device token and the Wi-Fi password never live in the repository: they come from the
+environment (`COGITOR_EXAMPLE_ACCESS_TOKEN`, `COGITOR_EXAMPLE_WIFI_PASSWORD`) or from the build
+directory. The `0x081E0000` sector (DeviceSecrets/FlashConfig) is protected by the linker script
+itself: `FLASH` is capped at 1920 KiB, so an image cannot land on it, and the `flash` target
+never performs a full-chip erase. The HTML page and the JSON renderer are board-free and fully
+covered by the host test `tests/test_stm32_web.cpp` (200/404/405/HEAD, 503 with no status source,
+500 plus the rejection counter when the status does not fit the scratch buffer, and JSON
+escaping).
+
+Details: [`examples/netbridge/stm32/README.en.md`](examples/netbridge/stm32/README.en.md) and its
+[Russian original](README.md).
+
 ## CI
 
-- `.github/workflows/ci.yml` — the ports that need no hardware: the host matrix over every documented option combination (default, OTA off, HTTP/WS off, WS off, garland+display, adapters, `COGITOR_PREFER_PSRAM`) with `ctest`, the Linux port (`CMAKE_SYSTEM_NAME=Linux`), a host build with littlefs/SPIFFS, and negative configuration checks (`COGITOR_EXTRA_WS` without HTTP and `COGITOR_FS_LITTLEFS` without `COGITOR_LITTLEFS_DIR` must fail at configure). A separate matrix job cross-compiles `ports/stm32` for H743/F407 with PSRAM disabled and enabled against ST CMSIS headers.
-- `.github/workflows/esp32.yml` — the examples inside the `espressif/idf:release-v5.5` container: `examples/cogitor-iot-garland` with the base/CoAP/OTA/OTA-CA-bundle/OTA-slots/OTA-slots-bundle/PSRAM/PSRAM-BSS profiles; every OTA profile is layered on top of a two-app-slot table — `sdkconfig.defaults.secure` + `partitions_secure.csv` for a locked board and `sdkconfig.defaults.slots` + `partitions_ota.csv` for a plain one — so OTA works without Secure Boot. The build step of the `netbridge` job passes `-DSDKCONFIG` to keep the matrix profiles' configurations isolated.
+- `.github/workflows/ci.yml` — the ports that need no hardware: the host matrix over every documented option combination (default, OTA off, HTTP/WS off, WS off, garland+display, adapters, `COGITOR_PREFER_PSRAM`) with `ctest`, the Linux port (`CMAKE_SYSTEM_NAME=Linux`), a host build with littlefs/SPIFFS, and negative configuration checks (`COGITOR_EXTRA_WS` without HTTP and `COGITOR_FS_LITTLEFS` without `COGITOR_LITTLEFS_DIR` must fail at configure). A separate matrix job cross-compiles `ports/stm32` for H743/F407 with PSRAM disabled and enabled against ST CMSIS headers. The `stm32-netbridge-example` job builds `examples/netbridge/stm32` against pristine upstream trees (FreeRTOS, lwIP, mbedTLS, CMSIS, netbridge) and asserts two things about the image: TLS really is in it (`mbedtls_ssl_handshake`/`mbedtls_x509_crt_parse` in the symbol table), and its top stays clear of the `0x081E0000` sector. The throwaway CA the job generates is what makes that check mean anything — with an empty CA the compiler dead-code eliminates the whole TLS stack and the assertion would be trivially green.
+- `.github/workflows/esp32.yml` — the examples inside the `espressif/idf:release-v5.5` container: `examples/cogitor-iot-garland` with the base/CoAP/OTA/OTA-CA-bundle/OTA-slots/OTA-slots-bundle/PSRAM/PSRAM-BSS profiles; every OTA profile is layered on top of a two-app-slot table — `sdkconfig.defaults.secure` + `partitions_secure.csv` for a locked board and `sdkconfig.defaults.slots` + `partitions_ota.csv` for a plain one — so OTA works without Secure Boot. The build step of the `netbridge` job passes `-DSDKCONFIG` to keep the matrix profiles' configurations isolated. That job builds for a plain `esp32` (the garland matrix is `esp32s3`) with `sdkconfig.defaults.secure` and greps the resolved `sdkconfig`: the profile must land on RSA Secure Boot v2 (`CONFIG_ESP32_REV_MIN=3`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`, `CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y`, v1 off) rather than silently on v1.
 - no secrets are involved in CI: the repository carries no tokens, signing keys or Wi-Fi passwords, so the ESP32 gate is compile, link and partition fit; on-board behaviour is verified locally with `tools/cogitor_flash_secure.py`.
 - external code versions (IDF image, CMSIS, littlefs, SPIFFS) are pinned in the workflow `env:` blocks and paths are built from `${GITHUB_WORKSPACE}`. SPIFFS is fetched from `pellepl/spiffs` at the very commit Espressif vendors as the `components/spiffs/spiffs` submodule, so CI builds the same code the ESP32 port points at by default through `CONFIG_COGITOR_FS_SPIFFS`; the old `spiffs/spiffs` path no longer exists (404).
 - a local STM32 cross-build needs the target's C++ headers: `gcc-arm-none-eabi` does not ship them, so `libstdc++-arm-none-eabi-newlib` is required (the CI install step adds it).
@@ -158,6 +190,7 @@ ctest --test-dir build --output-on-failure
 
 - [SDK architecture](docs/architecture.en.md) — layers, CMake targets, execution model, protocol mappings, adapters, the native HTTP/1.1 extra, the OTA extra, the WebSocket/SSE extra, LED garland, SPI display and the extension service, Kconfig/CMake configuration, motors, file systems and block devices, ports, netbridge, memory budget, security and testing. The Russian original is [docs/architecture.md](docs/architecture.md).
 - [ESP-IDF example cogitor-iot-garland](examples/cogitor-iot-garland/README.md) (Russian) — connecting to the IoT platform, applet extensions and controlling the GPIO16/GPIO17 strips from the platform.
+- [STM32H743 example](examples/netbridge/stm32/README.en.md) — MQTTS with a pinned CA, netbridge over USART3/SPI2 and a built-in status page on `cogitor::http::Server`; Russian original in [README.md](examples/netbridge/stm32/README.md).
 
 ## Repository layout
 
@@ -183,8 +216,8 @@ ctest --test-dir build --output-on-failure
 | `tools/` | `cogitor_flash_secure.py` — signing and encrypted app flashing for ESP32 boards with Secure Boot v2 + Flash Encryption |
 | `integrations/netbridge/` | netbridge integration for STM32 (CMake target) and ESP32 (ESP-IDF component) |
 | `examples/cogitor-iot-garland/` | ESP-IDF example: MQTT/TLS to the IoT platform, the `iot`/`led`/`garland` extensions, blinking GPIO16/GPIO17 strips, configuration from the platform |
-| `examples/netbridge/` | STM32/ESP32 application examples with `NetbridgeExampleApp` and a selectable IoT transport (`CONFIG_COGITOR_EXAMPLE_TRANSPORT_MQTT`/`_COAP`, DTLS-PSK or plain UDP for CoAP), including `sdkconfig.defaults.secure` and `partitions_secure.csv` for ESP32-S3 |
-| `tests/` | Deterministic host tests (including `test_mem`, `test_http`, `test_ota`, `test_ws`, `test_garland`, `test_extensions`, `test_display`, `test_metrics`) and Linux tests; `test_cogitor_flash_secure.py` covers the secure-flash tool without hardware |
+| `examples/netbridge/` | STM32/ESP32 application examples built on `NetbridgeExampleApp`: ESP32 selects the transport through `CONFIG_COGITOR_EXAMPLE_TRANSPORT_MQTT`/`_COAP` (DTLS-PSK or plain UDP for CoAP) and ships `sdkconfig.defaults.secure`/`partitions_secure.csv` for a plain ESP32 (revision v3.0 or newer, see the "ESP32 with Secure Boot / Flash Encryption" section); STM32 (`stm32/`) is a standalone project speaking MQTTS (`hal::mbedtls::TlsStream`, pinned CA) with its own BSP, an lwIP `accept` path and a `cogitor::http::Server` status page |
+| `tests/` | Deterministic host tests (including `test_mem`, `test_stm32_web`, `test_http`, `test_ota`, `test_ws`, `test_garland`, `test_extensions`, `test_display`, `test_metrics`) and Linux tests; `test_cogitor_flash_secure.py` covers the secure-flash tool without hardware |
 | `cmake/` | Template of the generated memory-budget header `config_generated.hpp` |
 | `.github/workflows/` | CI: `ci.yml` (host matrix, Linux port, littlefs/SPIFFS, STM32 cross builds, configuration guards) and `esp32.yml` (ESP-IDF example builds) |
 | `CMakePresets.json` | The `host`, `host-garland`, `stm32-h743`, `stm32-f407` presets (Windows/MinGW) for native CMake configuration |

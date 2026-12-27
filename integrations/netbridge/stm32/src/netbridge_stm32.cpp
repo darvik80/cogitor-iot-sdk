@@ -1,6 +1,8 @@
 #include "cogitor/app/netbridge_stm32.hpp"
 
+#include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #include "FreeRTOS.h"
 #include "cogitor/hal/system.hpp"
@@ -61,6 +63,7 @@ struct NetbridgeStm32::Impl {
     volatile uint32_t baud = 0;
 
     bool dhcp_started = false;
+    bool lease_logged = false;
     struct netif* previous_default = nullptr;
 
     char cred_ssid[33] = {};
@@ -91,13 +94,15 @@ struct NetbridgeStm32::Impl {
     void run() noexcept;
     void push_wifi(uint32_t now) noexcept;
     void drain_tx() noexcept;
+    void pump_peer_logs() noexcept;
 };
 
 err_t NetbridgeStm32::Impl::init_netif(struct netif* nif) noexcept
 {
     nif->name[0] = 'w';
     nif->name[1] = 'l';
-    nif->name[2] = '0';
+    /* netif::name is two characters in lwIP; the instance digit is netif::num,
+     * assigned by netif_add() and printed by lwIP as "wl0". */
     nif->output = &etharp_output;
     nif->linkoutput = nullptr;
     nif->mtu = 1500;
@@ -170,11 +175,33 @@ void NetbridgeStm32::Impl::data_sink(const uint8_t* frame, uint32_t len, void* c
 
 void NetbridgeStm32::Impl::pump_noop(void*) noexcept {}
 
+/* The bridge forwards its own console lines over the link. Without this drain they
+ * sit in NetLink's ring, so a bench with no USB-UART on the C3 side sees a silent
+ * peer: the reason the bridge stopped answering is usually on the bridge. */
+void NetbridgeStm32::Impl::pump_peer_logs() noexcept
+{
+    char text[net::NetLink::kPeerLogTextMax + 1];
+    uint8_t level = 0;
+    uint32_t len = 0;
+    while (link.pop_peer_log(level, text, net::NetLink::kPeerLogTextMax, len)) {
+        text[len] = '\0';
+        const auto lvl = level <= 1u ? hal::LogLevel::Debug
+                       : level == 2u ? hal::LogLevel::Info
+                       : level == 3u ? hal::LogLevel::Warn
+                                     : hal::LogLevel::Error;
+        hal::log_write(lvl, "c3", std::string_view{text, len});
+    }
+}
+
 void NetbridgeStm32::Impl::wifi_cb(bool up, void* ctx) noexcept
 {
     auto* self = static_cast<Impl*>(ctx);
     if (self == nullptr) {
         return;
+    }
+    if (up != self->associated) {
+        hal::log_write(hal::LogLevel::Info, "net",
+                       up ? "bridge associated" : "bridge association lost");
     }
     taskENTER_CRITICAL();
     self->associated = up;
@@ -209,6 +236,7 @@ void NetbridgeStm32::Impl::wifi_state_cb(void* ctx) noexcept
     taskEXIT_CRITICAL();
 
     if (up) {
+        self->lease_logged = false;
         const uint8_t or_all = static_cast<uint8_t>(mac[0] | mac[1] | mac[2] |
                                                     mac[3] | mac[4] | mac[5]);
         if (or_all != 0u && (mac[0] & 0x01u) == 0u) {
@@ -332,7 +360,20 @@ void NetbridgeStm32::Impl::push_wifi(uint32_t now) noexcept
         return;
     }
 
+    const uint32_t started_at = now;
     const netlink::Status st = link.wifi_config(ssid, pass, save);
+    {
+        /* The call blocks this task until the peer answers, so its outcome and
+         * duration are what separates "the bridge refused" from "the bridge is
+         * not reading the wire at all". */
+        char msg[48] = {};
+        std::snprintf(msg, sizeof(msg), "wifi config -> %u in %lu ms",
+                      static_cast<unsigned>(st),
+                      static_cast<unsigned long>(hal::now_ms() - started_at));
+        hal::log_write(st == netlink::Status::Ok ? hal::LogLevel::Info
+                                                 : hal::LogLevel::Warn,
+                       "net", std::string_view{msg});
+    }
     if (st != netlink::Status::Ok &&
         st != netlink::Status::Unsupported &&
         st != netlink::Status::Invalid) {
@@ -356,6 +397,18 @@ void NetbridgeStm32::Impl::run() noexcept
         link.poll();
         const uint32_t now = hal::now_ms();
         link.tick(now);
+        pump_peer_logs();
+        if (netif_added && !lease_logged && !ip4_addr_isany_val(nif.ip_addr)) {
+            /* One line per lease: on a bench with no UART this is the moment the
+             * node becomes reachable, and its absence says the uplink never got
+             * past the bridge. */
+            lease_logged = true;
+            char addr[16] = {};
+            char msg[32] = {};
+            std::snprintf(msg, sizeof(msg), "dhcp lease %s",
+                          ip4addr_ntoa_r(&nif.ip_addr, addr, sizeof(addr)));
+            hal::log_write(hal::LogLevel::Info, "net", std::string_view{msg});
+        }
         drain_tx();
         ready = link.ready();
         baud = link.baud();

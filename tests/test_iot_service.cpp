@@ -389,6 +389,7 @@ void test_retry_backoff_and_recovery()
     CHECK(!svc.online());
     CHECK(svc.healthy());
     CHECK_EQ_INT(svc.stats().connect_failures, 1);
+    CHECK(svc.last_connect_status() == Status::IoError);
     CHECK_EQ_INT(loop.active_timers(), 1);
 
     // No retry before retry_min.
@@ -427,6 +428,7 @@ void test_retry_backoff_and_recovery()
     CHECK(svc.online());
     CHECK_EQ_INT(svc.stats().connects, 1);
     CHECK_EQ_INT(svc.stats().connect_failures, 5);
+    CHECK(svc.last_connect_status() == Status::Ok);
     advance(loop, 15010);
     CHECK(tr.poll_calls >= 1);
     CHECK_EQ_INT(tr.stop_calls, 0);

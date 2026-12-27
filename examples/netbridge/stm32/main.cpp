@@ -1,35 +1,48 @@
+/* STM32H743 netbridge example: the node reaches the platform over MQTTS (TLS 1.2,
+ * pinned platform CA) and serves its own status page over the same netlink.
+ *
+ * Two FreeRTOS tasks, no shared mutable protocol state between them:
+ *   "app" - Loop, netbridge service, MQTT-over-TLS session, metrics;
+ *   "web" - one accept() at a time, handed to cogitor::http::Server.
+ * The web task only reads snapshots (service counters, netif address) and drives one
+ * LED, so nothing here needs a mutex and the HTTP path cannot stall the session. */
+
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <span>
 #include <string_view>
+
+#include "FreeRTOS.h"
+#include "task.h"
+
+#include "lwip/tcpip.h"
 
 #include "cogitor/app/netbridge_stm32.hpp"
 #include "cogitor/app/service_manager.hpp"
 #include "cogitor/core/loop.hpp"
+#include "cogitor/hal/mbedtls_tls.hpp"
 #include "cogitor/hal/port.hpp"
-#include "cogitor/hal/stm32.hpp"
 #include "cogitor/hal/storage.hpp"
+#include "cogitor/hal/stm32.hpp"
 #include "cogitor/hal/system.hpp"
+#include "cogitor/hal/tls.hpp"
+#include "cogitor/http/server.hpp"
 #include "cogitor/iot/config.hpp"
-#include "cogitor/iot/transport.hpp"
-#include "netbridge_example_app.hpp"
+#include "cogitor/iot/mqtt_transport.hpp"
+#include "cogitor/proto/mqtt/client.hpp"
 
-#ifndef COGITOR_EXAMPLE_WIFI_SSID
-#define COGITOR_EXAMPLE_WIFI_SSID ""
-#endif
-#ifndef COGITOR_EXAMPLE_WIFI_PASSWORD
-#define COGITOR_EXAMPLE_WIFI_PASSWORD ""
-#endif
-#ifndef COGITOR_EXAMPLE_TRANSPORT_COAP
-#define COGITOR_EXAMPLE_TRANSPORT_COAP 0
-#endif
-#ifndef COGITOR_EXAMPLE_COAP_PLAIN_UDP
-#define COGITOR_EXAMPLE_COAP_PLAIN_UDP 0
-#endif
+#include "board/board.h"
+#include "board/platform_ca.hpp"
+#include "net/tcp_listener.hpp"
+#include "netbridge_example_app.hpp"
+#include "web/web_routes.hpp"
+
 #ifndef COGITOR_EXAMPLE_HOST
 #define COGITOR_EXAMPLE_HOST ""
 #endif
 #ifndef COGITOR_EXAMPLE_PORT
-#define COGITOR_EXAMPLE_PORT (COGITOR_EXAMPLE_TRANSPORT_COAP ? 5684 : 1883)
+#define COGITOR_EXAMPLE_PORT 8883
 #endif
 #ifndef COGITOR_EXAMPLE_PRODUCT_ID
 #define COGITOR_EXAMPLE_PRODUCT_ID ""
@@ -40,18 +53,32 @@
 #ifndef COGITOR_EXAMPLE_ACCESS_TOKEN
 #define COGITOR_EXAMPLE_ACCESS_TOKEN ""
 #endif
-
-#if COGITOR_EXAMPLE_TRANSPORT_COAP
-#include "cogitor/hal/mbedtls_dtls.hpp"
-#include "cogitor/iot/coap_transport.hpp"
-#else
-#include "cogitor/iot/mqtt_transport.hpp"
-#include "cogitor/proto/mqtt/client.hpp"
+#ifndef COGITOR_EXAMPLE_FW_VERSION
+#define COGITOR_EXAMPLE_FW_VERSION "1.0.0"
+#endif
+#ifndef COGITOR_EXAMPLE_WIFI_SSID
+#define COGITOR_EXAMPLE_WIFI_SSID ""
+#endif
+#ifndef COGITOR_EXAMPLE_WIFI_PASSWORD
+#define COGITOR_EXAMPLE_WIFI_PASSWORD ""
+#endif
+#ifndef COGITOR_EXAMPLE_HTTP_PORT
+#define COGITOR_EXAMPLE_HTTP_PORT 80
 #endif
 
 namespace {
 
-constexpr cogitor::iot::DeviceConfig kDeviceConfig{
+using namespace cogitor;
+
+constexpr std::string_view kFwVersion = COGITOR_EXAMPLE_FW_VERSION;
+constexpr uint16_t kHttpPort = static_cast<uint16_t>(COGITOR_EXAMPLE_HTTP_PORT);
+
+/* 1883 is not a TLS port: accepting it here would mean plaintext credentials with
+ * nothing in the build log to say so. */
+static_assert(COGITOR_EXAMPLE_PORT != 1883,
+              "this example speaks MQTTS only - use COGITOR_EXAMPLE_PORT=8883");
+
+constexpr iot::DeviceConfig kDeviceConfig{
     COGITOR_EXAMPLE_HOST,
     static_cast<uint16_t>(COGITOR_EXAMPLE_PORT),
     COGITOR_EXAMPLE_PRODUCT_ID,
@@ -59,81 +86,277 @@ constexpr cogitor::iot::DeviceConfig kDeviceConfig{
     COGITOR_EXAMPLE_ACCESS_TOKEN,
 };
 
-class NoStorage final : public cogitor::hal::Storage {
+/* Status JSON is ~450 bytes with every field populated; 1 KiB keeps the "does not
+ * fit" branch reachable in the host tests without being reachable here. */
+constexpr std::size_t kStatusScratchBytes = 1024u;
+alignas(4) char g_status_scratch[kStatusScratchBytes];
+
+class NoStorage final : public hal::Storage {
 public:
-    cogitor::Result<size_t> get(std::string_view, std::span<uint8_t>) override
+    Result<size_t> get(std::string_view, std::span<uint8_t>) override
     {
-        return cogitor::Status::NotFound;
+        return Status::NotFound;
     }
-    cogitor::Status set(std::string_view, std::span<const uint8_t>) override
+    Status set(std::string_view, std::span<const uint8_t>) override
     {
-        return cogitor::Status::Unsupported;
+        return Status::Unsupported;
     }
-    cogitor::Status erase(std::string_view) override
-    {
-        return cogitor::Status::Unsupported;
-    }
-    cogitor::Status commit() override { return cogitor::Status::Unsupported; }
+    Status erase(std::string_view) override { return Status::Unsupported; }
+    Status commit() override { return Status::Unsupported; }
 };
 
 /// Seconds since scheduler start; IotService turns it into wall time with the
 /// platform NTP offset, so no RTC or LWIP SNTP client is required.
 int64_t boot_epoch_ms() noexcept
 {
-    return static_cast<int64_t>(cogitor::hal::uptime_s()) * 1000;
+    return static_cast<int64_t>(hal::uptime_s()) * 1000;
 }
 
-} // namespace
+app::NetbridgeStm32* g_netbridge = nullptr;
+app::IotService* g_iot = nullptr;
+bool g_led_on = false;
 
-/// Call from a FreeRTOS task after tcpip_init() and scheduler start.
-extern "C" void cogitor_netbridge_example_start(void)
+/// Copies a NUL-terminated string into storage that outlives fill().
+std::string_view keep(char* dst, std::size_t cap, const char* src)
 {
-    using namespace cogitor;
+    const std::size_t len = std::strlen(src);
+    const std::size_t n = len < cap - 1u ? len : cap - 1u;
+    std::memcpy(dst, src, n);
+    dst[n] = '\0';
+    return {dst, n};
+}
 
+/// Reports what the services know at this instant. The counters are plain words
+/// written by the app task; a torn read would show one stale count on a page that
+/// reloads every two seconds, which is why no lock is taken.
+class Node final : public cogitor_example::web::StatusSource {
+public:
+    void fill(cogitor_example::NodeStatus& st) noexcept override
+    {
+        st.fw_version = kFwVersion;
+        st.platform_host = kDeviceConfig.host;
+        st.product_id = kDeviceConfig.product_id;
+        st.device_id = kDeviceConfig.device_id;
+        st.led_on = g_led_on;
+        st.uptime_s = static_cast<uint32_t>(hal::uptime_s());
+        st.heap_free = board_free_heap();
+        st.iot_tls = true;
+
+        if (g_netbridge != nullptr) {
+            st.link_ready = g_netbridge->ready();
+            st.link_baud = g_netbridge->baud();
+            app::NetbridgeWifiStatus wifi;
+            if (g_netbridge->wifi_status(wifi)) {
+                st.wifi_associated = wifi.associated;
+                st.rssi = wifi.rssi;
+                st.channel = wifi.channel;
+                st.ssid = keep(ssid_buf_, sizeof(ssid_buf_), wifi.ssid);
+            }
+        }
+
+        st.net_up = hal::net_up();
+        const Result<hal::IpAddress> ip = hal::net_ip();
+        if (ip) {
+            st.ip = keep(ip_buf_, sizeof(ip_buf_), ip.value().c_str());
+        }
+
+        if (g_iot != nullptr) {
+            const app::IotServiceStats& s = g_iot->stats();
+            st.iot_online = g_iot->online();
+            st.ntp_synced = g_iot->ntp_synced();
+            st.iot_connects = s.connects;
+            st.iot_reconnects = s.reconnects;
+            st.iot_connect_failures = s.connect_failures;
+            st.metrics_sent = s.metrics_sent;
+            const Status last = g_iot->last_connect_status();
+            st.iot_last_error =
+                last == Status::Ok ? "" : cogitor::status_name(last);
+        }
+    }
+
+    bool set_led(bool on) noexcept override
+    {
+        board_led_heartbeat(on);
+        g_led_on = on;
+        return true;
+    }
+
+private:
+    char ip_buf_[16] = {};
+    char ssid_buf_[33] = {};
+};
+
+Node g_node;
+
+/* ---- platform task -------------------------------------------------------- */
+
+void app_task(void* /*arg*/)
+{
     if (COGITOR_EXAMPLE_HOST[0] == '\0') {
+        hal::log_write(hal::LogLevel::Error, "app", "COGITOR_EXAMPLE_HOST is empty");
+        vTaskDelete(nullptr);
+        return;
+    }
+    if (cogitor_example::kPlatformCaPem.empty()) {
+        hal::log_write(hal::LogLevel::Error, "tls",
+                       "no platform CA: fill board/platform_ca.hpp");
+        vTaskDelete(nullptr);
         return;
     }
 
+    /* auth=Ca and trust=Pinned are the defaults; this port has no system bundle. */
+    static hal::TlsConfig kTlsConfig;
+    kTlsConfig.ca_pem = cogitor_example::kPlatformCaPem;
+    kTlsConfig.sni = kDeviceConfig.host;
+
     static NoStorage storage;
     static Loop loop(hal::loop_hooks());
-#if COGITOR_EXAMPLE_TRANSPORT_COAP
-    static hal::stm32::UdpDatagram udp;
-#if COGITOR_EXAMPLE_COAP_PLAIN_UDP
-    static const iot::CoapTransportOptions kCoapOptions{
-        .security = iot::CoapSecurity::PlainUdp, .port = kDeviceConfig.port};
-    static iot::CoapTransport transport(udp, kDeviceConfig, kCoapOptions);
-#else
-    static hal::mbedtls::DtlsDatagram dtls(udp);
-    static const iot::CoapTransportOptions kCoapOptions{.port = kDeviceConfig.port};
-    static iot::CoapTransport transport(dtls, kDeviceConfig, kCoapOptions);
-#endif
-#else
-    static hal::stm32::TcpStream stream;
-    static mqtt::Client client(stream);
+    static hal::stm32::TcpStream tcp;
+    static hal::mbedtls::TlsStream tls(tcp);
+    static mqtt::Client client(tls);
     static iot::MqttTransport transport(client, kDeviceConfig);
-#endif
+
+    if (tls.configure(kTlsConfig) != Status::Ok) {
+        hal::log_write(hal::LogLevel::Error, "tls", "stream rejected the CA pin");
+    }
+
     app::IotServiceOptions iot_opts{};
     iot_opts.epoch_clock = &boot_epoch_ms;
-    static cogitor_example::NetbridgeExampleApp app(transport, loop, kDeviceConfig,
-                                                    storage, iot_opts);
-    if (!app.setup()) {
+    iot_opts.fw_version = kFwVersion;
+
+    static cogitor_example::NetbridgeExampleApp example(transport, loop, kDeviceConfig,
+                                                        storage, iot_opts);
+    if (!example.setup()) {
+        hal::log_write(hal::LogLevel::Error, "app", "service setup failed");
+        vTaskDelete(nullptr);
         return;
     }
 
     static app::NetbridgeStm32 netbridge;
+    g_netbridge = &netbridge;
+    g_iot = &example.iot();
+
     app::ServiceManager services;
-    if (!services.add(netbridge) || !services.add(app.iot(), 1u) ||
-        !services.add(app.metrics(), 1u << 1)) {
+    if (!services.add(netbridge) || !services.add(example.iot(), 1u) ||
+        !services.add(example.metrics(), 1u << 1)) {
+        hal::log_write(hal::LogLevel::Error, "app", "service registration failed");
+        vTaskDelete(nullptr);
         return;
     }
-    if (!services.bring_up()) {
-        return;
+
+    hal::log_write(hal::LogLevel::Info, "app", "bring_up");
+    const bool up = services.bring_up();
+    hal::log_write(hal::LogLevel::Info, "app",
+                   up ? "bring_up ok" : "services did not come up");
+    if (up) {
+        hal::log_write(hal::LogLevel::Info, "app",
+                       netbridge.ready() ? "netlink ready" : "netlink not ready");
     }
 
     if (COGITOR_EXAMPLE_WIFI_SSID[0] != '\0') {
-        (void)netbridge.set_wifi_credentials(COGITOR_EXAMPLE_WIFI_SSID,
-                                             COGITOR_EXAMPLE_WIFI_PASSWORD, true);
+        const bool pushed = netbridge.set_wifi_credentials(COGITOR_EXAMPLE_WIFI_SSID,
+                                                           COGITOR_EXAMPLE_WIFI_PASSWORD, true);
+        hal::log_write(hal::LogLevel::Info, "app",
+                       pushed ? "wifi credentials pushed" : "wifi credentials refused");
+    } else {
+        hal::log_write(hal::LogLevel::Info, "app", "no wifi credentials built in");
     }
 
     loop.run();
+}
+
+/* ---- web task ------------------------------------------------------------- */
+
+void web_task(void* /*arg*/)
+{
+    static cogitor::http::Server server{cogitor::http::ServerOptions{
+        .io_timeout_ms = 5000u,
+        .max_requests_per_connection = 0u,
+        .keep_alive = true,
+    }};
+
+    cogitor_example::web::install(g_node, {g_status_scratch, kStatusScratchBytes});
+    if (cogitor_example::web::add_routes(server) != Status::Ok) {
+        hal::log_write(hal::LogLevel::Error, "web", "routes not registered");
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    static cogitor_example::net::Listener listener;
+    if (listener.bind(kHttpPort) != Status::Ok) {
+        hal::log_write(hal::LogLevel::Error, "web", "listen socket unavailable");
+        vTaskDelete(nullptr);
+        return;
+    }
+    hal::log_write(hal::LogLevel::Info, "web", "listening");
+
+    /* One connection at a time: the page polls every two seconds and a status panel
+     * needs no concurrency, which is also what keeps the memory profile fixed. */
+    static cogitor_example::net::Accepted conn;
+    uint32_t last_beat = 0u;
+    for (;;) {
+        /* A line every five seconds from the second task: the RAM log ring is the
+         * only console here, and "the bridge went silent" is only meaningful if the
+         * rest of the firmware kept running through it. */
+        const uint32_t now = static_cast<uint32_t>(hal::now_ms());
+        if (now - last_beat >= 5000u) {
+            last_beat = now;
+            char beat[64] = {};
+            const Result<hal::IpAddress> addr = hal::net_ip();
+            std::snprintf(beat, sizeof(beat), "beat link=%u net=%u ip=%s",
+                          g_netbridge != nullptr && g_netbridge->ready(),
+                          hal::net_up(), addr ? addr.value().c_str() : "-");
+            hal::log_write(hal::LogLevel::Info, "app", std::string_view{beat});
+
+            /* The reason of the last failed attempt, once per change: "the platform
+             * shows offline" and "the broker refused the credentials" look the same
+             * from outside, and only one of them is a platform problem. */
+            static Status prev_fail = Status::Ok;
+            if (g_iot != nullptr) {
+                const Status f = g_iot->last_connect_status();
+                if (f != prev_fail) {
+                    prev_fail = f;
+                    if (f != Status::Ok) {
+                        char why[48] = {};
+                        std::snprintf(why, sizeof(why), "connect failed: %s tries=%u",
+                                      cogitor::status_name(f),
+                                      g_iot->stats().connect_failures);
+                        hal::log_write(hal::LogLevel::Warn, "iot", std::string_view{why});
+                    }
+                }
+            }
+        }
+
+        if (!listener.accept(conn, 500u)) {
+            continue;
+        }
+        board_led_web(true);
+        (void)server.handle_connection(conn);
+        board_led_web(false);
+        conn.close();
+    }
+}
+
+} // namespace
+
+int main()
+{
+    board_init();
+    if (!mbedtls_port_init()) {
+        hal::log_write(hal::LogLevel::Error, "tls", "entropy pool unavailable");
+    }
+    tcpip_init(nullptr, nullptr);
+
+    /* Stacks are in words. The app task carries the TLS handshake (EC P-256 math on
+     * top of 1 KiB records) and the netlink codec; the web task carries one
+     * http::Connection plus the renderer's scratch use. */
+    if (xTaskCreate(&app_task, "app", 2048u, nullptr, 4u, nullptr) != pdPASS ||
+        xTaskCreate(&web_task, "web", 1536u, nullptr, 3u, nullptr) != pdPASS) {
+        for (;;) {
+        }
+    }
+
+    vTaskStartScheduler();
+    for (;;) {
+    }
 }

@@ -64,6 +64,9 @@ public:
     const IotServiceOptions& options() const noexcept { return opts_; }
     const IotServiceStats& stats() const noexcept { return stats_; }
 
+    /// Status of the most recent failed connect attempt; Ok once a session is up.
+    Status last_connect_status() const noexcept { return last_connect_status_; }
+
     bool ntp_synced() const noexcept { return ntp_synced_; }
     int64_t ntp_offset_ms() const noexcept { return ntp_offset_ms_; }
 
@@ -104,6 +107,7 @@ private:
     SubId net_down_sub_ = 0;
 
     IotServiceStats stats_{};
+    Status last_connect_status_ = Status::Ok;
     bool started_ = false;
     bool net_available_ = false;
     bool transport_active_ = false;

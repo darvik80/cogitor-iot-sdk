@@ -1,0 +1,13 @@
+# Line endings that the build depends on.
+#
+# tools/ci/idf-docker.sh is executed by CI as `sh <path>`, and a CR after the
+# shebang or a line continuation makes the shell fail before it reaches the
+# command, so this file stays LF even when the repository is checked out with
+# core.autocrlf=true on Windows.
+*.sh text eol=lf
+
+# Kconfig reads a defaults file line by line and keeps a trailing CR as part of the
+# value, so CONFIG_X=y written with CRLF arrives as "y\r"; the seeds and the resolved
+# sdkconfig stay LF for the same reason.
+sdkconfig text eol=lf
+sdkconfig.* text eol=lf
