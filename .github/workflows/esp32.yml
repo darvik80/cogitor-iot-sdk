@@ -138,17 +138,25 @@ jobs:
     # workflow-level target does not apply to it.
     env:
       ESP_IDF_TARGET: esp32
+      NETBRIDGE_URL: https://github.com/darvik80/netbridge.git
+      NETBRIDGE_REF: master
     steps:
       - uses: actions/checkout@v4
       - name: Allow git in the mounted workspace
         run: git config --global --add safe.directory '*'
+      # The example builds against the netbridge hosts/esp32 component, which lives
+      # in its own repository; the CMakeLists stops without it. Public repo, so the
+      # job token is not needed and nothing is written into the checkout.
+      - name: Fetch the netbridge repository
+        run: git clone --depth 1 --branch "${NETBRIDGE_REF}" "${NETBRIDGE_URL}" "${GITHUB_WORKSPACE}/netbridge"
       - name: Build
         working-directory: examples/netbridge/esp32
         run: |
           . "${IDF_PATH}/export.sh"
           idf.py -B build -DIDF_TARGET="${ESP_IDF_TARGET}" \
             -DSDKCONFIG="${GITHUB_WORKSPACE}/examples/netbridge/esp32/build/sdkconfig" \
-            -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure" build
+            -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure" \
+            -DCOGITOR_NETBRIDGE_DIR="${GITHUB_WORKSPACE}/netbridge" build
       - name: Assert the example was built for its own chip
         working-directory: examples/netbridge/esp32
         run: grep -q '^CONFIG_IDF_TARGET="esp32"$' build/sdkconfig
