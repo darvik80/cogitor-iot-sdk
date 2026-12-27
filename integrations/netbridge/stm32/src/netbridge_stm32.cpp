@@ -61,6 +61,10 @@ struct NetbridgeStm32::Impl {
     volatile bool ready = false;
     volatile bool associated = false;
     volatile uint32_t baud = 0;
+    volatile uint32_t rx_frames = 0;
+    volatile uint32_t tx_frames = 0;
+    volatile uint32_t crc_errors = 0;
+    volatile uint32_t oversize = 0;
 
     bool dhcp_started = false;
     bool lease_logged = false;
@@ -412,6 +416,12 @@ void NetbridgeStm32::Impl::run() noexcept
         drain_tx();
         ready = link.ready();
         baud = link.baud();
+        /* Counters only: NetLink is owned by this task, so anything that would
+         * round-trip to the peer (stats(), wifi_status()) stays out of reach here. */
+        rx_frames = link.rx_frames();
+        tx_frames = link.tx_frames();
+        crc_errors = link.crc_errors();
+        oversize = link.oversize();
         push_wifi(now);
         vTaskDelay(delay);
     }
@@ -563,6 +573,14 @@ bool NetbridgeStm32::wifi_status(NetbridgeWifiStatus& out) const noexcept
     out = impl_->wifi;
     taskEXIT_CRITICAL();
     return out.associated;
+}
+
+NetbridgeLinkStats NetbridgeStm32::link_stats() const noexcept
+{
+    if (impl_ == nullptr) {
+        return {};
+    }
+    return {impl_->rx_frames, impl_->tx_frames, impl_->crc_errors, impl_->oversize};
 }
 
 bool NetbridgeStm32::set_wifi_credentials(const char* ssid, const char* pass,

@@ -24,6 +24,16 @@ struct NetbridgeWifiStatus {
     char ssid[33] = {};
 };
 
+/// Frame counters for this side of the netlink, cumulative since the link task
+/// started. `crcErrors` and `oversize` are what a noisy line moves before anything
+/// else notices it, so they belong next to the rate the link negotiated.
+struct NetbridgeLinkStats {
+    uint32_t rx_frames = 0;
+    uint32_t tx_frames = 0;
+    uint32_t crc_errors = 0;
+    uint32_t oversize = 0;
+};
+
 /// Runs the netbridge STM32 link on its own FreeRTOS task and registers a
 /// socket-capable lwIP netif. Requirements: lwIP initialized with tcpip_init()
 /// (NO_SYS=0, sockets enabled), FreeRTOS running, and start() called from a
@@ -47,6 +57,9 @@ public:
     uint32_t baud() const noexcept;
     /// Snapshot of the last Wi-Fi association report (task-safe).
     bool wifi_status(NetbridgeWifiStatus& out) const noexcept;
+    /// Link counters, sampled by the link task. Counters are independent words, so
+    /// a snapshot may mix two passes - never a torn value.
+    NetbridgeLinkStats link_stats() const noexcept;
 
     /// Credentials handed to the bridge once the link is ready.
     bool set_wifi_credentials(const char* ssid, const char* pass,
