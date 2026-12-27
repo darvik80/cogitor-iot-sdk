@@ -1,0 +1,197 @@
+# Gitea Actions port of .github/workflows/ci.yml, for synology_runner_01
+# (act_runner 5.1.0, docker.gitea.com/runner-images:ubuntu-latest). The runner
+# exposes the labels ubuntu-latest / ubuntu-24.04 / ubuntu-22.04, runs as root,
+# and gives every job two cores, so builds parallelise off nproc rather than a
+# fixed width, and the toolchain step is guarded because the image is not
+# guaranteed to carry cmake or ninja.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_TYPE: Debug
+
+jobs:
+  # Host (desktop) port: the full deterministic test suite plus the per-header
+  # compile checks, over the documented option combinations.
+  host:
+    name: host (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            args: -DCOGITOR_EXTRA_HTTP=ON -DCOGITOR_EXTRA_WS=ON -DCOGITOR_EXTRA_OTA=ON
+          - name: no-ota
+            args: -DCOGITOR_EXTRA_OTA=OFF
+          - name: ota-without-http
+            args: -DCOGITOR_EXTRA_HTTP=OFF -DCOGITOR_EXTRA_WS=OFF
+          - name: no-ws
+            args: -DCOGITOR_EXTRA_WS=OFF
+          - name: garland-display
+            args: -DCOGITOR_EXTRA_GARLAND=ON -DCOGITOR_EXTRA_DISPLAY=ON
+          - name: adapters
+            args: -DCOGITOR_ADAPTER_ALICLOUD=ON -DCOGITOR_ADAPTER_THINGSBOARD=ON
+          - name: prefer-psram
+            args: -DCOGITOR_PREFER_PSRAM=ON
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          if command -v cmake >/dev/null && command -v ninja >/dev/null; then exit 0; fi
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends cmake ninja-build g++
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${BUILD_TYPE}
+          -DCOGITOR_BUILD_TESTS=ON -DCOGITOR_PORT_HOST=ON ${{ matrix.args }}
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  # Configuration guards must stay fatal, not silently resolve to a build
+  # without the extra the caller asked for.
+  config-guards:
+    name: configuration guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          if command -v cmake >/dev/null && command -v ninja >/dev/null; then exit 0; fi
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends cmake ninja-build g++
+      - name: WebSocket/SSE without HTTP is rejected
+        run: |
+          set -o pipefail
+          if cmake -S . -B /tmp/guard-ws -G Ninja \
+              -DCOGITOR_EXTRA_HTTP=OFF -DCOGITOR_EXTRA_WS=ON 2>&1 | tee guard.log; then
+            echo "expected configure to fail with COGITOR_EXTRA_WS=ON and COGITOR_EXTRA_HTTP=OFF"
+            exit 1
+          fi
+          grep -q "COGITOR_EXTRA_WS requires COGITOR_EXTRA_HTTP" guard.log
+      - name: Filesystem backend without sources is rejected
+        run: |
+          set -o pipefail
+          if cmake -S . -B /tmp/guard-fs -G Ninja -DCOGITOR_FS_LITTLEFS=ON 2>&1 | tee guard.log; then
+            echo "expected configure to fail without COGITOR_LITTLEFS_DIR"
+            exit 1
+          fi
+          grep -q "COGITOR_LITTLEFS_DIR" guard.log
+
+  # The Linux port target (cogitor_tests_linux) only exists under
+  # CMAKE_SYSTEM_NAME=Linux; it is not covered by the host suite.
+  linux-port:
+    name: linux port
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          if command -v cmake >/dev/null && command -v ninja >/dev/null; then exit 0; fi
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends cmake ninja-build g++
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${BUILD_TYPE}
+          -DCMAKE_SYSTEM_NAME=Linux -DCOGITOR_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  # Storage backends are compiled from upstream sources supplied by the caller.
+  filesystems:
+    name: host + littlefs/spiffs
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      LITTLEFS_REF: v2.11.0
+      # Upstream SPIFFS lives at pellepl/spiffs (spiffs/spiffs is gone from GitHub)
+      # and is pinned to the exact commit Espressif vendors as the
+      # components/spiffs/spiffs submodule of IDF v5.5.1, so CI builds the same code
+      # the ESP32 port uses by default through CONFIG_COGITOR_FS_SPIFFS.
+      SPIFFS_REV: 0dbb3f71c5f6fae3747a9d935372773762baf852
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          if command -v cmake >/dev/null && command -v ninja >/dev/null; then exit 0; fi
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends cmake ninja-build g++ git
+      - name: Fetch filesystem sources
+        run: |
+          git clone --depth 1 --branch "$LITTLEFS_REF" \
+            https://github.com/littlefs-project/littlefs.git deps/littlefs
+          git init -q deps/spiffs
+          git -C deps/spiffs remote add origin https://github.com/pellepl/spiffs.git
+          git -C deps/spiffs fetch -q --depth 1 origin "$SPIFFS_REV"
+          git -C deps/spiffs checkout -q FETCH_HEAD
+          test -f deps/spiffs/src/spiffs_nucleus.c
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${BUILD_TYPE}
+          -DCOGITOR_BUILD_TESTS=ON -DCOGITOR_PORT_HOST=ON
+          -DCOGITOR_FS_LITTLEFS=ON -DCOGITOR_LITTLEFS_DIR=${GITHUB_WORKSPACE}/deps/littlefs
+          -DCOGITOR_FS_SPIFFS=ON -DCOGITOR_SPIFFS_DIR=${GITHUB_WORKSPACE}/deps/spiffs/src
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  # Cross-compiled ports have no host-runnable tests; the gate is a clean
+  # compile of the port plus the core against CMSIS device headers.
+  stm32:
+    name: stm32 (${{ matrix.mcu }}${{ matrix.psram == 'on' && ' +psram' || '' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mcu: [H743, F407]
+        psram: [off, on]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Arm toolchain
+        run: |
+          set -e
+          if command -v arm-none-eabi-g++ >/dev/null && command -v ninja >/dev/null; then exit 0; fi
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-newlib ninja-build cmake
+      - name: Fetch CMSIS headers
+        run: |
+          device=cmsis_device_h7
+          [ "${{ matrix.mcu }}" = "F407" ] && device=cmsis_device_f4
+          git clone --depth 1 \
+            https://github.com/STMicroelectronics/cmsis_core.git deps/cmsis_core
+          git clone --depth 1 \
+            "https://github.com/STMicroelectronics/${device}.git" "deps/${device}"
+      - name: Configure
+        env:
+          PSRAM_ARGS: ${{ matrix.psram == 'on' && '-DCOGITOR_PREFER_PSRAM=ON -DCOGITOR_STM32_PSRAM_BSS=ON' || '' }}
+          # The list separator is a shell metacharacter, so it travels as an
+          # environment value and is quoted at use.
+          CMSIS_ARGS: -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS=${{ github.workspace }}/deps/cmsis_core/CMSIS/Core/Include;${{ github.workspace }}/deps/cmsis_device_${{ matrix.mcu == 'H743' && 'h7' || 'f4' }}/Include
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/ports/stm32/cmake/arm-none-eabi.cmake" \
+            -DCOGITOR_BUILD_TESTS=OFF -DCOGITOR_PORT_HOST=OFF -DCOGITOR_PORT_STM32=ON \
+            -DCOGITOR_STM32_MCU="${{ matrix.mcu }}" \
+            "${CMSIS_ARGS}" ${PSRAM_ARGS}
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"

@@ -1,0 +1,137 @@
+# Gitea Actions port of .github/workflows/esp32.yml.
+#
+# The GitHub version pins the job container to the ESP-IDF image. On this
+# instance that is not possible: actions/checkout runs Node inside the job
+# container and the IDF image has no Node, so the job never reaches its first
+# step. Builds go through tools/ci/idf-docker.sh, which starts the IDF image as a
+# sibling of the job container and reuses its mounts and network namespace.
+#
+# Keep this file named like the GitHub one: Gitea registers .gitea/workflows and
+# .github/workflows, and the same name here is what stops the GitHub variant from
+# running a second, broken copy of every job.
+name: ESP32 examples
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "include/**"
+      - "src/**"
+      - "ports/**"
+      - "examples/**"
+      - "tools/ci/**"
+      - "CMakeLists.txt"
+      - ".gitea/workflows/esp32.yml"
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IDF_IMAGE: espressif/idf:release-v5.5
+  NETBRIDGE_URL: https://github.com/darvik80/netbridge.git
+  NETBRIDGE_REF: master
+
+jobs:
+  # Same profiles and the same assertions as the GitHub workflow; the profiles
+  # carry no credentials, so the gate is compile, link, partition fit and that
+  # each overlay really reached the generated sdkconfig.
+  garland:
+    name: garland (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      IDF_TARGET: esp32s3
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base
+            profiles: sdkconfig.defaults
+          - name: coap
+            profiles: sdkconfig.defaults;sdkconfig.defaults.coap
+          - name: ota
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota
+            secure: true
+          - name: ota-ca-bundle
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle
+            secure: true
+            bundle: true
+          - name: ota-slots
+            profiles: sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota
+            plain: true
+          - name: ota-slots-bundle
+            profiles: sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle
+            plain: true
+            bundle: true
+          - name: psram
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.psram
+            secure: true
+          - name: psram-bss
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.psram-bss
+            secure: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        working-directory: examples/cogitor-iot-garland
+        run: >
+          sh "${GITHUB_WORKSPACE}/tools/ci/idf-docker.sh"
+          idf.py -B build -DIDF_TARGET="${IDF_TARGET}"
+          -DSDKCONFIG="${GITHUB_WORKSPACE}/examples/cogitor-iot-garland/build/sdkconfig"
+          -DSDKCONFIG_DEFAULTS="${{ matrix.profiles }}" build
+      - name: Assert the CA-bundle profile took effect
+        if: matrix.bundle
+        working-directory: examples/cogitor-iot-garland
+        run: |
+          grep -q "^CONFIG_COGITOR_GARLAND_OTA_CA_BUNDLE=y" build/sdkconfig
+          grep -q "^CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y" build/sdkconfig
+          test -f build/esp-idf/mbedtls/x509_crt_bundle
+      - name: Assert the plain two-slot layout took effect
+        if: matrix.plain
+        working-directory: examples/cogitor-iot-garland
+        run: |
+          grep -q "^CONFIG_ESPTOOLPY_FLASHSIZE=\"4MB\"" build/sdkconfig
+          grep -q "^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions_ota.csv\"" build/sdkconfig
+          grep -q "^# CONFIG_SECURE_BOOT is not set$" build/sdkconfig
+          test -f build/partition_table/partition-table.bin
+      - name: Assert the encrypted-flash layout took effect
+        if: matrix.secure
+        working-directory: examples/cogitor-iot-garland
+        run: |
+          grep -q "^CONFIG_SECURE_BOOT=y" build/sdkconfig
+          grep -q "^CONFIG_SECURE_FLASH_ENC_ENABLED=y" build/sdkconfig
+          grep -q "^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions_secure.csv\"" build/sdkconfig
+          test -f build/partition_table/partition-table.bin
+      - name: Firmware fits the app partitions
+        working-directory: examples/cogitor-iot-garland
+        run: sh "${GITHUB_WORKSPACE}/tools/ci/idf-docker.sh" idf.py -B build size
+      - name: Assert the matrix was built for its own chip
+        working-directory: examples/cogitor-iot-garland
+        run: grep -q '^CONFIG_IDF_TARGET="esp32s3"$' build/sdkconfig
+
+  # Secure Boot is a build-time configuration only; the signing key lives
+  # outside the repository, so every image here stays unsigned.
+  netbridge:
+    name: netbridge (esp32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # This example is a plain ESP32, unlike the garland matrix.
+    env:
+      IDF_TARGET: esp32
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the netbridge repository
+        run: git clone --depth 1 --branch "${NETBRIDGE_REF}" "${NETBRIDGE_URL}" "${GITHUB_WORKSPACE}/netbridge"
+      - name: Build
+        working-directory: examples/netbridge/esp32
+        run: >
+          sh "${GITHUB_WORKSPACE}/tools/ci/idf-docker.sh"
+          idf.py -B build -DIDF_TARGET="${IDF_TARGET}"
+          -DSDKCONFIG="${GITHUB_WORKSPACE}/examples/netbridge/esp32/build/sdkconfig"
+          -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure"
+          -DCOGITOR_NETBRIDGE_DIR="${GITHUB_WORKSPACE}/netbridge" build
+      - name: Assert the example was built for its own chip
+        working-directory: examples/netbridge/esp32
+        run: grep -q '^CONFIG_IDF_TARGET="esp32"$' build/sdkconfig
