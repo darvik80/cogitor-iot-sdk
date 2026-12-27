@@ -1,0 +1,130 @@
+name: ESP32 examples
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "include/**"
+      - "src/**"
+      - "ports/**"
+      - "examples/**"
+      - "cmake/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/esp32.yml"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ESP_IDF_IMAGE: espressif/idf:release-v5.5
+  ESP_IDF_TARGET: esp32s3
+
+jobs:
+  # The examples are the only consumers of the ESP-IDF port, so they are its
+  # build gate. Profiles are layered as documented in the example README. The
+  # committed profiles carry no credentials, so the images cannot connect
+  # anywhere - the gate is compile, link, partition fit and that each overlay
+  # really reached the generated sdkconfig.
+  garland:
+    name: garland (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container:
+      image: ${{ env.ESP_IDF_IMAGE }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # OTA needs a two-app-slot table. Secure Boot boards take it from
+        # sdkconfig.defaults.secure (16 MB, ota_0/ota_1, nvs_key); unprovisioned
+        # boards from sdkconfig.defaults.slots (partitions_ota.csv, 4 MB). The
+        # ESP-IDF default tables do not qualify: the 2 MB one has a single factory
+        # slot (the CA-bundle image overflows it at 0x1011b0 against 0x100000, which
+        # makes check_sizes.py fail the build) and the stock dual-OTA one gives each
+        # slot 1 MB. Secure Boot here is configuration only; the signing key never
+        # enters CI, so these builds stay unsigned.
+        include:
+          - name: base
+            profiles: sdkconfig.defaults
+          - name: coap
+            profiles: sdkconfig.defaults;sdkconfig.defaults.coap
+          - name: ota
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota
+            secure: true
+          - name: ota-ca-bundle
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle
+            secure: true
+            bundle: true
+          - name: ota-slots
+            profiles: sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota
+            plain: true
+          - name: ota-slots-bundle
+            profiles: sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle
+            plain: true
+            bundle: true
+          - name: psram
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.psram
+            secure: true
+          - name: psram-bss
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.psram-bss
+            secure: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Allow git in the mounted workspace
+        run: git config --global --add safe.directory '*'
+      - name: Build
+        working-directory: examples/cogitor-iot-garland
+        run: >
+          idf.py -B build -DIDF_TARGET=${ESP_IDF_TARGET}
+          -DSDKCONFIG=${GITHUB_WORKSPACE}/examples/cogitor-iot-garland/build/sdkconfig
+          -DSDKCONFIG_DEFAULTS="${{ matrix.profiles }}" build
+      - name: Assert the CA-bundle profile took effect
+        if: matrix.bundle
+        working-directory: examples/cogitor-iot-garland
+        run: |
+          grep -q "^CONFIG_COGITOR_GARLAND_OTA_CA_BUNDLE=y" build/sdkconfig
+          grep -q "^CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y" build/sdkconfig
+          test -f build/esp-idf/mbedtls/x509_crt_bundle
+      - name: Assert the plain two-slot layout took effect
+        if: matrix.plain
+        working-directory: examples/cogitor-iot-garland
+        run: |
+          grep -q "^CONFIG_ESPTOOLPY_FLASHSIZE=\"4MB\"" build/sdkconfig
+          grep -q "^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions_ota.csv\"" build/sdkconfig
+          grep -q "^# CONFIG_SECURE_BOOT is not set$" build/sdkconfig
+          test -f build/partition_table/partition-table.bin
+      - name: Assert the encrypted-flash layout took effect
+        if: matrix.secure
+        working-directory: examples/cogitor-iot-garland
+        run: |
+          grep -q "^CONFIG_SECURE_BOOT=y" build/sdkconfig
+          grep -q "^CONFIG_SECURE_FLASH_ENC_ENABLED=y" build/sdkconfig
+          grep -q "^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions_secure.csv\"" build/sdkconfig
+          test -f build/partition_table/partition-table.bin
+      - name: Firmware fits the app partitions
+        working-directory: examples/cogitor-iot-garland
+        run: idf.py -B build size
+
+  # Secure Boot is a build-time configuration only; the signing key lives
+  # outside the repository, so every image here stays unsigned.
+  netbridge:
+    name: netbridge (esp32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container:
+      image: ${{ env.ESP_IDF_IMAGE }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Allow git in the mounted workspace
+        run: git config --global --add safe.directory '*'
+      - name: Build
+        working-directory: examples/netbridge/esp32
+        run: >
+          idf.py -B build -DIDF_TARGET=${ESP_IDF_TARGET}
+          -DSDKCONFIG=${GITHUB_WORKSPACE}/examples/netbridge/esp32/build/sdkconfig
+          -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure" build
