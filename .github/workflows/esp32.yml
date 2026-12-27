@@ -22,7 +22,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ESP_IDF_IMAGE: espressif/idf:release-v5.5
+  # The IDF image is spelled out at each job: GitHub rejects the env context in
+  # jobs.<job_id>.container.image, so the pin cannot be lifted into a variable.
+  # A workflow failure that never starts a job shows the file name as the run
+  # name, which is the only diagnostics this class of error gets.
   ESP_IDF_TARGET: esp32s3
 
 jobs:
@@ -36,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     container:
-      image: ${{ env.ESP_IDF_IMAGE }}
+      image: espressif/idf:release-v5.5
     strategy:
       fail-fast: false
       matrix:
@@ -109,6 +112,9 @@ jobs:
       - name: Firmware fits the app partitions
         working-directory: examples/cogitor-iot-garland
         run: idf.py -B build size
+      - name: Assert the matrix was built for its own chip
+        working-directory: examples/cogitor-iot-garland
+        run: grep -q '^CONFIG_IDF_TARGET="esp32s3"$' build/sdkconfig
 
   # Secure Boot is a build-time configuration only; the signing key lives
   # outside the repository, so every image here stays unsigned.
@@ -117,7 +123,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     container:
-      image: ${{ env.ESP_IDF_IMAGE }}
+      image: espressif/idf:release-v5.5
+    # This example is a plain ESP32, unlike the garland matrix, so the
+    # workflow-level target does not apply to it.
+    env:
+      ESP_IDF_TARGET: esp32
     steps:
       - uses: actions/checkout@v4
       - name: Allow git in the mounted workspace
@@ -128,3 +138,6 @@ jobs:
           idf.py -B build -DIDF_TARGET=${ESP_IDF_TARGET}
           -DSDKCONFIG=${GITHUB_WORKSPACE}/examples/netbridge/esp32/build/sdkconfig
           -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure" build
+      - name: Assert the example was built for its own chip
+        working-directory: examples/netbridge/esp32
+        run: grep -q '^CONFIG_IDF_TARGET="esp32"$' build/sdkconfig
