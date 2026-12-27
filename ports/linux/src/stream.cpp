@@ -8,6 +8,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "cogitor/hal/detail/link_errno.hpp"
+
 namespace cogitor::hal::linux {
 
 namespace {
@@ -55,6 +57,7 @@ TcpStream::~TcpStream()
 Status TcpStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms)
 {
     close();
+    failure_ = OpenFailure::Unknown;
     if (host.empty()) {
         return Status::InvalidArg;
     }
@@ -65,7 +68,9 @@ Status TcpStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     addrinfo* res = nullptr;
-    if (::getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &res) != 0 || res == nullptr) {
+    const int gai = ::getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &res);
+    if (gai != 0 || res == nullptr) {
+        failure_ = detail::from_name_lookup(gai);
         return Status::IoError;
     }
 
@@ -73,6 +78,7 @@ Status TcpStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
     for (addrinfo* ai = res; ai != nullptr; ai = ai->ai_next) {
         const int fd = ::socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
         if (fd < 0) {
+            failure_ = OpenFailure::Socket;
             continue;
         }
         if (!set_blocking(fd, false)) {
@@ -88,9 +94,15 @@ Status TcpStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
                 socklen_t len = sizeof(so_error);
                 ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &len);
                 connected = so_error == 0;
+                if (!connected) {
+                    failure_ = detail::from_connect_errno(so_error);
+                }
             } else if (ready == 0) {
                 result = Status::Timeout;
+                failure_ = OpenFailure::Timeout;
             }
+        } else if (!connected) {
+            failure_ = detail::from_connect_errno(errno);
         }
         if (connected && set_blocking(fd, true)) {
             fd_ = fd;
@@ -100,6 +112,9 @@ Status TcpStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
         ::close(fd);
     }
     ::freeaddrinfo(res);
+    if (result == Status::Ok) {
+        failure_ = OpenFailure::Unknown;
+    }
     return result;
 }
 

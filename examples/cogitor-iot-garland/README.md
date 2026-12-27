@@ -8,8 +8,9 @@
 - `main/CMakeLists.txt` — приложение зависит от `cogitor-core`, `cogitor-iot`, `cogitor-app`, `cogitor-garland`, `cogitor-extensions`, `cogitor-esp32`, `cogitor-fs`.
 - `main/Kconfig.projbuild` — меню `Cogitor IoT garland example`: Wi-Fi, адрес MQTT-брокера и учётные данные устройства.
 - `main/certs/cogitor_ca.pem` — публичный корневой сертификат платформы, встраивается в прошивку.
+- `main/certs/local_ca.pem` — необязательный нетрекируемый корень своего стенда: если файл лежит рядом, `main/CMakeLists.txt` собирает из него и публичного корня один пакет и встраивает его, поэтому одна прошивка говорит и с публичной, и с локальной платформой. В репозиторий файл не попадает (`.gitignore`).
 - `main/main.cpp` — подъём Wi-Fi через `hal::esp32::WifiSta` и `hal::wait_link`, TLS, MQTT-транспорт, сессия, расширения `iot`/`led`/`garland`, старт сервисов.
-- `sdkconfig.defaults` — профиль сборки без Secure Boot; `sdkconfig.defaults.secure` + `partitions_secure.csv` — профиль для платы с Secure Boot v2 + Flash Encryption; `sdkconfig.defaults.ota`, `sdkconfig.defaults.coap`, `sdkconfig.defaults.psram` и `sdkconfig.defaults.psram-bss` — дополнительные слои для OTA, CoAP и PSRAM.
+- `sdkconfig.defaults` — профиль сборки без Secure Boot; `sdkconfig.defaults.secure` + `partitions_secure.csv` — профиль для платы с Secure Boot v2 + Flash Encryption; `sdkconfig.defaults.slots` + `partitions_ota.csv` — таблица с двумя app-слотами для обычной платы (без Secure Boot); `sdkconfig.defaults.ota`, `sdkconfig.defaults.ota-bundle`, `sdkconfig.defaults.coap`, `sdkconfig.defaults.psram` и `sdkconfig.defaults.psram-bss` — дополнительные слои для OTA, проверки загрузки по системному бандлу CA, CoAP и PSRAM.
 
 ## Сборка
 
@@ -36,13 +37,16 @@ CoAP-транспорт держит UDP/DTLS-ассоциацию живым Co
 
 Версия прошивки берётся из `esp_app_get_description()` (в проекте задана `project(... VERSION 1.0.0)`) и отправляется на платформу при каждом подключении как OTA-версия: по ней платформа показывает `fw_version` и при наличии прошивки в каталоге продукта с другим номером запускает auto-OTA. Без `IotServiceOptions::fw_version` устройство версию не сообщает, и auto-OTA к нему не срабатывает.
 
-Приём OTA-заданий включается готовым профилем `sdkconfig.defaults.ota` (`CONFIG_COGITOR_EXTRA_HTTP` + `CONFIG_COGITOR_EXTRA_OTA`): `main.cpp` тогда поднимает `app::OtaService` с `ota::HttpDownloader` на отдельном `TlsStream` (только CA, без SNI-привязки: хост загрузки — публичный `PublicBaseURL` платформы, а не MQTT-хост) и целью `ota::esp32::EspOtaTarget` из порта `cogitor-esp32`, а после успешной установки сообщает версию, даёт `Session::poll(0)` отправить её и перезагружается в новый слот. Профиль требует таблицу разделов с двумя app-слотами (`partitions_secure.csv` их имеет; одиночный app-раздел из IDF-шаблона — нет, и `esp_ota_get_next_update_partition()` вернёт пустоту, поэтому задание упадёт с шагом `-3`).
+Приём OTA-заданий включается готовым профилем `sdkconfig.defaults.ota` (`CONFIG_COGITOR_EXTRA_HTTP` + `CONFIG_COGITOR_EXTRA_OTA`): `main.cpp` тогда поднимает `app::OtaService` с `ota::HttpDownloader` на отдельном `TlsStream` (только CA, без SNI-привязки: хост загрузки — публичный `PublicBaseURL` платформы, а не MQTT-хост) и целью `ota::esp32::EspOtaTarget` из порта `cogitor-esp32`, а после успешной установки сообщает версию, даёт `Session::poll(0)` отправить её и перезагружается в новый слот. Профиль требует таблицу разделов с двумя app-слотами; одиночный app-раздел из IDF-шаблона их не даёт, `esp_ota_get_next_update_partition()` вернёт пустоту и задание упадёт с шагом `-3`. Два слота дают обе готовые таблицы: `partitions_secure.csv` (через `sdkconfig.defaults.secure`, 16 МБ, для платы в Secure Download Mode) и `partitions_ota.csv` (через `sdkconfig.defaults.slots`, 4 МБ, для обычной платы без Secure Boot и Flash Encryption). Слои `.secure` и `.slots` взаимоисключающие.
 
 ```bash
-SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota" idf.py build
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota" idf.py build   # обычная плата
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota" idf.py build  # залоченная плата
 ```
 
 Без профиля (`CONFIG_COGITOR_EXTRA_OTA=n`) `o/upd` приходит в `Session` и никем не читается, а задание на платформе остаётся незакрытым.
+
+Сбой загрузки приходит в `o/upd` шагом `-1` не с голым `download failed`, а с классом причины — `HTTP 404` (манифест указывает на несуществующий файл), `HTTP 503` (платформа не отдаёт артефакт), `host not found` (DNS не разобрался), `connect timeout`, `connection refused`, `network unreachable`, `TLS certificate not trusted` (цепь загрузки не принимается — см. абзац про `ota-bundle`), `TLS handshake failed`, `socket unavailable`. Класс определяет порт (`hal::Stream::open_failure()`), HTTP-код — `HttpDownloader`, формулировку — только `Updater`, поэтому расшифровка одна на все порты. Если порт не классифицирует отказ (STM32), а загрузчик не знает ничего кроме `Status`, остаётся имя самого `Status` (`download failed: Timeout`), и лишь при `IoError` — прежний короткий `download failed`.
 
 ```bash
 idf.py build
@@ -58,6 +62,22 @@ SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.coap" idf.py set-targe
 Для платы с Secure Boot добавляется третьим слоем `sdkconfig.defaults.secure`.
 
 Файл `sdkconfig` создаётся локально и не коммитится; не храните в нём реальные токены в общих профилях.
+
+### Локальный стенд
+
+Своя платформа (bench-экземпляр, свой корневой CA, свой хост) подключается нетрекируемым слоем `sdkconfig.defaults.local` и своим корнем в `main/certs/local_ca.pem` (см. «Структура»):
+
+```bash
+idf.py -DSDKCONFIG=$PWD/build-syn/sdkconfig -B build-syn reconfigure
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.local" \
+  idf.py -DSDKCONFIG=$PWD/build-syn/sdkconfig -B build-syn build
+```
+
+`-DSDKCONFIG` обязателен: `idf.py -B <dir>` иначе берёт корневой `./sdkconfig`, а значения, уже записанные в нём, имеют приоритет над `SDKCONFIG_DEFAULTS` — layer с bench-хостом молча перекрывается старым прод-хостом, и на плату уходит прошивка на `iot-mqtt.cogitor.dev`. Изолированный путь `sdkconfig` на каждый профиль это исключает; проверяйте содержимое образа (`strings … | grep iot.`) перед прошивкой.
+
+Имя broker-сервера проверяется всегда: `main.cpp` задаёт `tls_cfg.sni = CONFIG_COGITOR_GARLAND_MQTT_HOST`, что попадает в `common_name` esp-tls, а на OTA-потоке `sni` пуст и esp-tls берёт хост самого `connect()`. Пока не выставлен `skip_common_name` (в HAL SDK такого переключателя нет), mbedtls сверяет и цепочку, и имя, поэтому сертификат обязан носить в SAN ровно то имя, под которым к нему идут: лист `CN=iot.local` с SAN `iot.local, localhost, 127.0.0.1` против `iot.bench.example` даёт `-0x2700 (X509_CERT_VERIFY_FAILED)` ещё до MQTT-трафика, и убрать это из прошивки нельзя. Лечится на платформе: перегенерация сертификата с нужными именами (Настройки → «Сертификат MQTT TLS», либо `POST /api/v1/mqtt/tls/regenerate`) и перезапуск брокера — сертификат читается один раз при старте. Если при этом создан новый CA, его корень отдаётся анонимно на `GET /api/v1/mqtt/ca.pem` и кладётся в `main/certs/local_ca.pem` до пересборки, иначе устройство не примет цепочку.
+
+OTA-загрузка идёт по `PUBLIC_BASE_URL`, то есть на другой эндпоинт, чем брокер, и её цепь проверяется отдельно. Если отдаёт её фронт-прокси с публичным сертификатом (Synology DSM: `https://<public-host>:8443/ota/fw/<token>.bin` от nginx на Let's Encrypt), корня брокера недостаточно — манифест парсится, а `mbedtls_ssl_handshake` на потоке загрузки падает с `-0x2700` сразу после `cogitor-ota: installing into ota_1`. Штатный способ — `CONFIG_COGITOR_GARLAND_OTA_CA_BUNDLE=y`: OTA-поток переходит на `hal::TlsConfig::Trust::Bundle` (esp-idf `esp_crt_bundle`) и проверяется встроенным набором публичных корней, `main/certs/local_ca.pem` для этого трогать не нужно. Ценой ~64 КБ `.rodata`, если профиль до этого выключал `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE` (на bench-сборке образ вырос с 1 048 576 до 1 114 112 байт); в default-конфигурации esp-idf бандл уже встроен и опция ничего не добавляет. Базовый профиль бандл как раз выключает, а `select` в Kconfig перекрывает это значение, поэтому слой накладывается поверх таблицы с двумя слотами — `.secure` для залоченной и `.slots` для обычной платы — `SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle" idf.py build`: в одиночном app-разделе IDF-шаблона образ с бандлом уже не проходит `check_sizes.py` (0x1011b0 против 0x100000), и даже штатная dual-OTA таблица IDF даёт слотам по 1 МБ, что тоже меньше образа с бандлом — `partitions_ota.csv` поднимает слот до 1,5 МБ. Если и приватный корень нужен на том же соединении, добавляйте его в сам бандл через `CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE=y` и `CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE_PATH=main/certs/local_ca.pem` — `Trust::Bundle` с непустым `ca_pem` возвращает `InvalidArg`, потому что esp-tls молча игнорирует `cacert_*`, когда выставлен `crt_bundle_attach`. С опцией по умолчанию (`n`) остаётся прежнее поведение: тот же бандл, что и у брокера, поэтому публичный корень (`ISRG Root X1`) дописывается в `main/certs/local_ca.pem`; проверить якорь можно до пересборки — `openssl verify -CAfile main/certs/local_ca.pem -untrusted <промежуточные с сервера> <лист>`, промежуточные берутся из `openssl s_client -showcerts`. Альтернатива — проксировать `/ota/` сертификатом самого Cogitor, тогда ни опция, ни бандл не нужны.
 
 ## PSRAM
 
@@ -124,3 +144,5 @@ python tools/cogitor_flash_secure.py \
 При первом запуске с пустым NVS пример сохраняет конфигурацию с миганием (`blink`) на GPIO16 × 8 и GPIO17 × 8.
 
 То же самое работает без RPC: desired-атрибут с ключом `garland` (`{"brightness":40}` или любой другой частью конфигурации) применяется через `ExtensionService::on_attribute_update` — с сохранением в NVS, а итоговая конфигурация возвращается в reported, поэтому отклонённое значение остаётся видно как расхождение desired/reported. Атрибуты с другими ключами пример не трогает.
+
+Каталог методов `Session` отдаёт сам: RPC-вызов `rpc-list` (или `rpc_list`) с любыми параметрами возвращает `{"method": "…"}` по каждому зарегистрированному обработчику — в примере это `extension`, `garland.get`, `garland.set`, `led_attach`, `led_detach`, `led_list`, `set_led` — поэтому консоль RPC на платформе показывает список без ручного описания. Метод-каталог переопределяется: если приложение регистрирует свой обработчик с именем `rpc-list`, он получает вызов и может добавить `description` и схему `params`.

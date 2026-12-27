@@ -1,0 +1,19 @@
+# OTA trust layer for the garland example.
+#
+# Switches only the firmware-download stream to the esp-idf CA bundle
+# (hal::TlsConfig::Trust::Bundle); the broker connection keeps the pinned CA PEM from
+# main/certs. Use it when the firmware URL is served under a public CA (Let's Encrypt,
+# a CDN) so no public root has to be added to the project.
+#
+#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle"
+#
+# Needs a two-slot table from either sdkconfig.defaults.slots or
+# sdkconfig.defaults.secure: the bundle adds ~64 KB of .rodata and the resulting
+# image (0x1011b0) no longer fits the 1 MB slots of the stock ESP-IDF dual-OTA
+# table, let alone the single factory slot of the default one.
+#
+# Needs CONFIG_MBEDTLS_CERTIFICATE_BUNDLE (selected below) with DEFAULT_FULL or
+# DEFAULT_CMN: with DEFAULT_NONE the bundle is empty and every download fails the
+# handshake. To also trust a private root on that stream, point
+# CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE_PATH at the PEM holding it instead.
+CONFIG_COGITOR_GARLAND_OTA_CA_BUNDLE=y

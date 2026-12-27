@@ -6,8 +6,12 @@
 #include <sys/select.h>
 #include <sys/time.h>
 
+#include "cogitor/hal/detail/link_errno.hpp"
 #include "cogitor/hal/mem.hpp"
 #include "esp_tls.h"
+#if defined(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE)
+#include "esp_crt_bundle.h"
+#endif
 
 namespace cogitor::hal::esp32 {
 
@@ -45,6 +49,35 @@ void copy_cstr(char* dst, size_t dst_size, std::string_view src) noexcept
     dst[n] = '\0';
 }
 
+// esp-tls keeps the cause of a failed connect in three places: the certificate-
+// verification bits, its own ESP_ERR_ESP_TLS_* code, and the raw errno it captured
+// from the socket layer. FAILED_CONNECT_TO_HOST alone does not say why the socket
+// broke, so errno decides that case; a non-zero tls_code without any of them is an
+// mbedTLS handshake failure.
+OpenFailure classify(esp_err_t last, int tls_code, int verify_flags,
+                     int sock_errno) noexcept
+{
+    if (verify_flags != 0) {
+        return OpenFailure::TlsUntrusted;
+    }
+    if (static_cast<int>(last) == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT) {
+        return OpenFailure::Timeout;
+    }
+    if (static_cast<int>(last) == ESP_ERR_ESP_TLS_FAILED_CONNECT_TO_HOST) {
+        const OpenFailure link = detail::from_connect_errno(sock_errno);
+        if (link != OpenFailure::Unknown) {
+            return link;
+        }
+    }
+    switch (static_cast<int>(last)) {
+    case ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME: return OpenFailure::Name;
+    case ESP_ERR_ESP_TLS_FAILED_CONNECT_TO_HOST:  return OpenFailure::Refused;
+    case ESP_ERR_ESP_TLS_CANNOT_CREATE_SOCKET:    return OpenFailure::Socket;
+    default:                                      break;
+    }
+    return tls_code != 0 ? OpenFailure::TlsAlert : OpenFailure::Unknown;
+}
+
 } // namespace
 
 TlsStream::~TlsStream()
@@ -58,10 +91,22 @@ Status TlsStream::configure(const TlsConfig& cfg) noexcept
         return Status::InvalidArg;
     }
     if (cfg.auth == TlsConfig::Auth::Ca) {
-        if (cfg.ca_pem.empty() || cfg.ca_pem.size() >= 0xFFFFFFFFu) {
+        if (cfg.trust == TlsConfig::Trust::Bundle) {
+            // esp-tls lets the bundle branch win over cacert_* without a warning,
+            // so a pinned CA alongside Bundle would silently loosen verification.
+            if (!cfg.ca_pem.empty()) {
+                return Status::InvalidArg;
+            }
+#if !defined(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE)
+            return Status::Unsupported;
+#endif
+        } else if (cfg.ca_pem.empty() || cfg.ca_pem.size() >= 0xFFFFFFFFu) {
             return Status::InvalidArg;
         }
     } else {
+        if (cfg.trust == TlsConfig::Trust::Bundle) {
+            return Status::InvalidArg;
+        }
 #if defined(CONFIG_ESP_TLS_PSK_VERIFICATION)
         if (cfg.psk.empty() || cfg.psk_identity.empty() || cfg.psk_identity.size() >= 128) {
             return Status::InvalidArg;
@@ -79,6 +124,7 @@ Status TlsStream::configure(const TlsConfig& cfg) noexcept
 Status TlsStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms)
 {
     close();
+    failure_ = OpenFailure::Unknown;
     if (host.empty() || !configured_ || host.size() > static_cast<size_t>(INT_MAX)) {
         return Status::InvalidArg;
     }
@@ -105,18 +151,26 @@ Status TlsStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
 #endif
 
     if (cfg_.auth == TlsConfig::Auth::Ca) {
-        const size_t len = cfg_.ca_pem.size();
-        ca_buf = static_cast<char*>(
-            cogitor::hal::malloc_place(len + 1, cogitor::hal::MemPlace::PreferPsram));
-        if (ca_buf == nullptr) {
-            return Status::NoMem;
+        if (cfg_.trust == TlsConfig::Trust::Bundle) {
+#if defined(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE)
+            tls_cfg.crt_bundle_attach = &esp_crt_bundle_attach;
+#else
+            return Status::Unsupported;
+#endif
+        } else {
+            const size_t len = cfg_.ca_pem.size();
+            ca_buf = static_cast<char*>(
+                cogitor::hal::malloc_place(len + 1, cogitor::hal::MemPlace::PreferPsram));
+            if (ca_buf == nullptr) {
+                return Status::NoMem;
+            }
+            for (size_t i = 0; i < len; ++i) {
+                ca_buf[i] = cfg_.ca_pem[i];
+            }
+            ca_buf[len] = '\0';
+            tls_cfg.cacert_pem_buf = reinterpret_cast<const unsigned char*>(ca_buf);
+            tls_cfg.cacert_pem_bytes = static_cast<unsigned int>(len + 1);
         }
-        for (size_t i = 0; i < len; ++i) {
-            ca_buf[i] = cfg_.ca_pem[i];
-        }
-        ca_buf[len] = '\0';
-        tls_cfg.cacert_pem_buf = reinterpret_cast<const unsigned char*>(ca_buf);
-        tls_cfg.cacert_pem_bytes = static_cast<unsigned int>(len + 1);
     } else {
 #if defined(CONFIG_ESP_TLS_PSK_VERIFICATION)
         copy_cstr(psk_id_buf, sizeof(psk_id_buf), cfg_.psk_identity);
@@ -139,6 +193,16 @@ Status TlsStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
                                          static_cast<int>(port), &tls_cfg, tls);
     cogitor::hal::free_place(ca_buf);
     if (rc != 1) {
+        esp_tls_error_handle_t errors = nullptr;
+        if (esp_tls_get_error_handle(tls, &errors) == ESP_OK) {
+            int tls_code = 0;
+            int verify_flags = 0;
+            int sock_errno = 0;
+            const esp_err_t last =
+                esp_tls_get_and_clear_last_error(errors, &tls_code, &verify_flags);
+            esp_tls_get_and_clear_error_type(errors, ESP_TLS_ERR_TYPE_SYSTEM, &sock_errno);
+            failure_ = classify(last, tls_code, verify_flags, sock_errno);
+        }
         esp_tls_conn_destroy(tls);
         return Status::IoError;
     }

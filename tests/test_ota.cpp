@@ -1059,7 +1059,7 @@ void test_updater_download_failures()
         CHECK(updater.install(make_manifest(payload), fn<&record_progress>()) ==
               ota::Outcome::DownloadFailed);
         expect_progress_steps(obs, {0, -1});
-        CHECK(obs.items.back().desc == "download failed");
+        CHECK(obs.items.back().desc == "download failed: Timeout");
         CHECK_EQ_INT(target.begin_calls, 1);
         CHECK_EQ_INT(target.write_calls, 0);
         CHECK_EQ_INT(target.finish_calls, 0);
@@ -1225,6 +1225,74 @@ void test_updater_download_failures()
         CHECK(updater.install(make_manifest_with(exact, "")) ==
               ota::Outcome::Completed);
         CHECK(target.bytes == exact);
+    }
+}
+
+class ReasonDownloader final : public ota::Downloader {
+public:
+    Status status = Status::IoError;
+    ota::DownloadError error{};
+    int calls = 0;
+
+    Status fetch(const ota::Url&, ota::ChunkSink, uint64_t& content_length) override
+    {
+        ++calls;
+        content_length = 0;
+        return status;
+    }
+
+    ota::DownloadError last_error() const noexcept override { return error; }
+};
+
+// The `o/p` description names whatever the transport could tell us: the HTTP status,
+// else the connect class, else the Status; the bare sentence when nothing is known.
+void test_updater_download_reasons()
+{
+    const std::vector<uint8_t> payload = payload_of(64u, 0x10u);
+
+    struct Case {
+        Status status;
+        hal::OpenFailure link;
+        uint16_t http_status;
+        const char* desc;
+    };
+
+    const Case cases[] = {
+        {Status::IoError, hal::OpenFailure::Unknown, 404, "download failed: HTTP 404"},
+        {Status::IoError, hal::OpenFailure::Unknown, 503, "download failed: HTTP 503"},
+        {Status::IoError, hal::OpenFailure::Unknown, 302, "download failed: HTTP 302"},
+        {Status::IoError, hal::OpenFailure::Name, 0, "download failed: host not found"},
+        {Status::IoError, hal::OpenFailure::Refused, 0, "download failed: connection refused"},
+        {Status::IoError, hal::OpenFailure::Unreachable, 0,
+         "download failed: network unreachable"},
+        {Status::Timeout, hal::OpenFailure::Timeout, 0, "download failed: connect timeout"},
+        {Status::IoError, hal::OpenFailure::TlsUntrusted, 0,
+         "download failed: TLS certificate not trusted"},
+        {Status::IoError, hal::OpenFailure::TlsAlert, 0, "download failed: TLS handshake failed"},
+        {Status::NoMem, hal::OpenFailure::Socket, 0, "download failed: socket unavailable"},
+        // No transport class: the Status is the only signal left, except for the
+        // IoError catch-all, which repeats nothing.
+        {Status::Closed, hal::OpenFailure::Unknown, 0, "download failed: Closed"},
+        {Status::Timeout, hal::OpenFailure::Unknown, 0, "download failed: Timeout"},
+        {Status::IoError, hal::OpenFailure::Unknown, 0, "download failed"},
+        // An answer from the server outranks the transport class.
+        {Status::IoError, hal::OpenFailure::TlsAlert, 413, "download failed: HTTP 413"},
+    };
+
+    for (const Case& c : cases) {
+        ReasonDownloader downloader;
+        downloader.status = c.status;
+        downloader.error = {c.link, c.http_status};
+        FakeTarget target;
+        ota::Updater updater(downloader, target);
+        ProgressObs obs;
+        g_progress = &obs;
+        CHECK(updater.install(make_manifest(payload), fn<&record_progress>()) ==
+              ota::Outcome::DownloadFailed);
+        g_progress = nullptr;
+        expect_progress_steps(obs, {0, -1});
+        CHECK(obs.items.back().desc == c.desc);
+        CHECK_EQ_INT(target.abort_calls, 1);
     }
 }
 
@@ -1622,6 +1690,7 @@ void test_updater_reentrancy()
 class OtaTestStream final : public hal::Stream {
 public:
     Status open_status = Status::Ok;
+    hal::OpenFailure open_failure_ = hal::OpenFailure::Unknown;
     Status read_error = Status::Ok;
     bool eof = false;
     bool is_open_ = false;
@@ -1642,9 +1711,12 @@ public:
         if (open_status != Status::Ok) {
             return open_status;
         }
+        open_failure_ = hal::OpenFailure::Unknown;
         is_open_ = true;
         return Status::Ok;
     }
+
+    hal::OpenFailure open_failure() const noexcept override { return open_failure_; }
 
     void close() noexcept override
     {
@@ -1792,6 +1864,10 @@ void test_http_downloader()
               Status::Ok);
         CHECK_EQ_INT(stream.opened_port, 8443);
         CHECK(stream.tx.find("Host: cdn.example.com:8443\r\n") != std::string::npos);
+        // A successful fetch leaves no cause behind, so a later failure cannot
+        // inherit the class of an earlier attempt.
+        CHECK(downloader.last_error().link == hal::OpenFailure::Unknown);
+        CHECK_EQ_INT(downloader.last_error().http_status, 0);
     }
 
     // IPv6 Host header keeps brackets; stream receives the raw host.
@@ -1903,6 +1979,34 @@ void test_http_downloader()
         CHECK_EQ_INT(cl, 0);
         CHECK_EQ_INT(col.calls, 0);
         CHECK(stream.tx.find("GET /fw HTTP/1.1\r\n") != std::string::npos);
+        CHECK_EQ_INT(downloader.last_error().http_status,
+                     (response[9] - 0x30) * 100 + (response[10] - 0x30) * 10 +
+                         (response[11] - 0x30));
+    }
+
+    // A connect failure keeps the port's class for the report, and the next fetch
+    // clears it: a stale cause must not describe a later attempt on the same
+    // downloader.
+    {
+        OtaTestStream stream;
+        stream.open_status = Status::IoError;
+        stream.open_failure_ = hal::OpenFailure::Name;
+        ota::HttpDownloader downloader(stream);
+        const Result<ota::Url> url = ota::parse_url("http://h/fw");
+        Collector col;
+        uint64_t cl = 4;
+        CHECK(downloader.fetch(url.value(), bind<&Collector::on>(&col), cl) ==
+              Status::IoError);
+        CHECK(downloader.last_error().link == hal::OpenFailure::Name);
+        CHECK_EQ_INT(downloader.last_error().http_status, 0);
+
+        stream.open_status = Status::Ok;
+        stream.feed("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        cl = 9;
+        CHECK(downloader.fetch(url.value(), bind<&Collector::on>(&col), cl) ==
+              Status::Ok);
+        CHECK(downloader.last_error().link == hal::OpenFailure::Unknown);
+        CHECK_EQ_INT(downloader.last_error().http_status, 0);
     }
 
     // Interim 100 Continue before the final 200 is skipped.
@@ -2683,6 +2787,7 @@ void ota()
     test_block_target();
     test_updater_success();
     test_updater_download_failures();
+    test_updater_download_reasons();
     test_updater_manifest_errors();
     test_updater_checksum_and_flash_failures();
     test_updater_cancel_and_reuse();

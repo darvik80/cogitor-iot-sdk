@@ -397,7 +397,7 @@ endif()
 
 if(COGITOR_FS_SPIFFS)
     if(NOT COGITOR_SPIFFS_DIR OR NOT EXISTS "${COGITOR_SPIFFS_DIR}/spiffs_nucleus.c")
-        message(FATAL_ERROR "COGITOR_SPIFFS_DIR must point to the upstream SPIFFS src directory containing spiffs_nucleus.c")
+        message(FATAL_ERROR "COGITOR_SPIFFS_DIR must point to a SPIFFS src directory containing spiffs_nucleus.c")
     endif()
     add_library(cogitor_spiffs STATIC
         "${COGITOR_SPIFFS_DIR}/spiffs_cache.c"

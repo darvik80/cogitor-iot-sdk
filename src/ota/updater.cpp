@@ -2,6 +2,25 @@
 
 namespace cogitor::ota {
 
+namespace {
+
+void append_decimal(FixedString<COGITOR_OTA_REASON_MAX>& out, uint16_t value) noexcept
+{
+    char digits[5];
+    size_t n = 0;
+    do {
+        digits[n++] = static_cast<char>('0' + value % 10u);
+        value = static_cast<uint16_t>(value / 10u);
+    } while (value != 0u && n < sizeof(digits));
+    for (size_t i = n; i > 0u; --i) {
+        if (!out.append(std::string_view(&digits[i - 1u], 1))) {
+            return;
+        }
+    }
+}
+
+} // namespace
+
 Updater::Updater(Downloader& downloader, FirmwareTarget& target,
                  const UpdaterOptions& opts) noexcept
     : downloader_(downloader), target_(target), opts_(opts)
@@ -20,7 +39,7 @@ bool Updater::is_cancelled() noexcept
     return cancel_ && cancel_();
 }
 
-Outcome Updater::abort_with(Outcome outcome, int step, const char* desc) noexcept
+Outcome Updater::abort_with(Outcome outcome, int step, std::string_view desc) noexcept
 {
     if (target_begun_) {
         target_.abort();
@@ -135,7 +154,8 @@ Outcome Updater::install(const Manifest& manifest, ProgressCallback progress,
         break;
     }
     if (st != Status::Ok) {
-        return abort_with(Outcome::DownloadFailed, -1, "download failed");
+        return abort_with(Outcome::DownloadFailed, -1,
+                          describe_download(st, downloader_.last_error()));
     }
     if (is_cancelled()) {
         return abort_with(Outcome::Cancelled, -4, "cancelled");
@@ -160,6 +180,35 @@ Outcome Updater::install(const Manifest& manifest, ProgressCallback progress,
     }
     target_begun_ = false;
     return complete_success();
+}
+
+std::string_view Updater::describe_download(Status st, const DownloadError& error) noexcept
+{
+    reason_.clear();
+    if (!reason_.assign("download failed")) {
+        return "download failed";
+    }
+    std::string_view cause;
+    if (error.http_status != 0u) {
+        // The server answered, so the code separates a stale URL (404) from a
+        // backend that cannot serve the artifact (5xx).
+        cause = "HTTP ";
+    } else if (error.link != hal::OpenFailure::Unknown) {
+        cause = hal::open_failure_name(error.link);
+    } else if (st != Status::IoError) {
+        // IoError is the ports' catch-all; repeating it adds nothing.
+        cause = status_name(st);
+    }
+    if (cause.empty()) {
+        return reason_.view();
+    }
+    if (!reason_.append(": ") || !reason_.append(cause)) {
+        return "download failed";
+    }
+    if (error.http_status != 0u) {
+        append_decimal(reason_, error.http_status);
+    }
+    return reason_.view();
 }
 
 Status Updater::on_chunk(std::span<const uint8_t> data) noexcept

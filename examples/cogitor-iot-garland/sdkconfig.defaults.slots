@@ -1,0 +1,13 @@
+# Partition layer for an unprovisioned board: two app slots without Secure Boot.
+#
+# sdkconfig.defaults alone keeps the ESP-IDF single-app table, so OTA has nowhere
+# to write the second image. This layer switches to partitions_ota.csv (1.5 MB per
+# slot inside 4 MB) and is the plain-board alternative to sdkconfig.defaults.secure.
+# The two layers are mutually exclusive: a board flashed in Secure Download Mode
+# with a signed image uses sdkconfig.defaults.secure (16 MB, encrypted nvs_key).
+#
+#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota" idf.py build
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_ota.csv"
+CONFIG_PARTITION_TABLE_MD5=y

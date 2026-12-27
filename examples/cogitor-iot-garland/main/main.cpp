@@ -236,6 +236,9 @@ extern "C" void app_main(void)
     hal::TlsConfig tls_cfg{};
     tls_cfg.auth = hal::TlsConfig::Auth::Ca;
     tls_cfg.ca_pem = ca_pem();
+    // esp-tls always pins a name: it uses common_name, else the host passed to open(),
+    // so the broker leaf must carry this host in its SAN either way. Sending it as SNI
+    // only also puts it in the ClientHello.
     tls_cfg.sni = CONFIG_COGITOR_GARLAND_MQTT_HOST;
     if (tls.configure(tls_cfg) != Status::Ok) {
         ESP_LOGE(kTag, "tls configure failed");
@@ -279,13 +282,20 @@ extern "C" void app_main(void)
 #if CONFIG_COGITOR_EXTRA_OTA
     g_session = &session;
     // The broker connection belongs to the session transport, so the firmware
-    // download gets its own TLS stream. It is configured without an SNI pin: the
-    // download host is the platform's public base URL, which can differ from the
-    // MQTT host, and the CA alone is the trust anchor.
+    // download gets its own TLS stream. No SNI is set here: esp-tls falls back to the
+    // host of each connect() call, which is the platform base URL and can differ from
+    // the MQTT host, so that name must be in the download server's SAN.
     static hal::esp32::TlsStream ota_tls;
     hal::TlsConfig ota_tls_cfg{};
     ota_tls_cfg.auth = hal::TlsConfig::Auth::Ca;
+#if CONFIG_COGITOR_GARLAND_OTA_CA_BUNDLE
+    // Public-CA download endpoints (Let's Encrypt, a CDN) verify against the esp-idf
+    // bundle, so no extra root has to be added to main/certs. Trust::Bundle rejects a
+    // non-empty ca_pem instead of ignoring it.
+    ota_tls_cfg.trust = hal::TlsConfig::Trust::Bundle;
+#else
     ota_tls_cfg.ca_pem = ca_pem();
+#endif
     if (ota_tls.configure(ota_tls_cfg) != Status::Ok) {
         ESP_LOGE(kTag, "ota tls configure failed");
         return;

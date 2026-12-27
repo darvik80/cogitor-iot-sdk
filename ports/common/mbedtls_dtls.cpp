@@ -224,6 +224,9 @@ Status DtlsDatagram::configure(const cogitor::hal::TlsConfig& cfg) noexcept
     if (cfg.auth != cogitor::hal::TlsConfig::Auth::Psk) {
         return Status::Unsupported;
     }
+    if (cfg.trust != cogitor::hal::TlsConfig::Trust::Pinned) {
+        return Status::Unsupported;
+    }
     if (cfg.psk_identity.empty() || cfg.psk_identity.size() > kMaxIdentity ||
         cfg.psk.empty() || cfg.psk.size() > kMaxPsk) {
         return Status::InvalidArg;

@@ -34,9 +34,11 @@ public:
     Result<size_t> read(std::span<uint8_t> dst, uint32_t timeout_ms) override;
     bool write(std::span<const uint8_t> head,
                std::span<const uint8_t> tail = {}) override;
+    OpenFailure open_failure() const noexcept override { return failure_; }
 
 private:
     int fd_ = -1;
+    OpenFailure failure_ = OpenFailure::Unknown;
 };
 
 /// POSIX connected UDP datagram endpoint for CoAP.

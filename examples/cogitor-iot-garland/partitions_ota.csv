@@ -1,0 +1,12 @@
+# Two-app-slot layout for a board without Secure Boot / Flash Encryption
+# (4 MB flash or larger; the ESP-IDF default table for 2 MB has a single
+# factory slot, and the stock 4 MB dual-OTA table gives each slot only 1 MB,
+# which the garland image with the CA bundle exceeds).
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x11000,  0x6000,
+phy_init, data, phy,     0x17000,  0x1000,
+otadata,  data, ota,     0x18000,  0x2000,
+ota_0,    app,  ota_0,   0x20000,  0x180000,
+ota_1,    app,  ota_1,   0x1A0000, 0x180000,
+# storage must not be flagged encrypted; NVS secrets use NVS encryption.
+storage,  data, spiffs,  0x320000, 0xE0000,

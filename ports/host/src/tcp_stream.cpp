@@ -18,6 +18,8 @@
 #include <unistd.h>
 #endif
 
+#include "cogitor/hal/detail/link_errno.hpp"
+
 namespace cogitor::hal::host {
 
 namespace {
@@ -45,6 +47,23 @@ bool set_blocking(NativeSocket s, bool blocking) noexcept
 }
 
 bool would_block() noexcept { return WSAGetLastError() == WSAEWOULDBLOCK; }
+
+int last_net_error() noexcept { return static_cast<int>(WSAGetLastError()); }
+
+// winsock reports its own numbers, so the mapping cannot share the errno table.
+OpenFailure connect_failure(int err) noexcept
+{
+    switch (err) {
+    case WSAECONNREFUSED:
+    case WSAECONNRESET:
+    case WSAECONNABORTED: return OpenFailure::Refused;
+    case WSAETIMEDOUT:    return OpenFailure::Timeout;
+    case WSAENETUNREACH:
+    case WSAEHOSTUNREACH: return OpenFailure::Unreachable;
+    case WSAENOBUFS:      return OpenFailure::Socket;
+    default:              return OpenFailure::Unknown;
+    }
+}
 
 // 1 = ready, 0 = timeout, -1 = error
 int wait_socket(NativeSocket s, bool for_write, uint32_t timeout_ms) noexcept
@@ -88,6 +107,13 @@ bool set_blocking(NativeSocket s, bool blocking) noexcept
 
 bool would_block() noexcept { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS; }
 
+int last_net_error() noexcept { return errno; }
+
+OpenFailure connect_failure(int err) noexcept
+{
+    return detail::from_connect_errno(err);
+}
+
 int wait_socket(NativeSocket s, bool for_write, uint32_t timeout_ms) noexcept
 {
     fd_set set;
@@ -121,6 +147,7 @@ TcpStream::~TcpStream()
 Status TcpStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms)
 {
     close();
+    failure_ = OpenFailure::Unknown;
     if (host.empty()) {
         return Status::InvalidArg;
     }
@@ -132,7 +159,9 @@ Status TcpStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     addrinfo* res = nullptr;
-    if (getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &res) != 0 || res == nullptr) {
+    const int gai = getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &res);
+    if (gai != 0 || res == nullptr) {
+        failure_ = detail::from_name_lookup(gai);
         return Status::IoError;
     }
 
@@ -140,6 +169,7 @@ Status TcpStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
     for (addrinfo* ai = res; ai != nullptr; ai = ai->ai_next) {
         const NativeSocket s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s == kInvalidSocket) {
+            failure_ = OpenFailure::Socket;
             continue;
         }
         if (!set_blocking(s, false)) {
@@ -155,9 +185,15 @@ Status TcpStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
                 socklen_t len = sizeof(so_error);
                 getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_error), &len);
                 connected = so_error == 0;
+                if (!connected) {
+                    failure_ = connect_failure(so_error);
+                }
             } else if (ready == 0) {
                 result = Status::Timeout;
+                failure_ = OpenFailure::Timeout;
             }
+        } else if (!connected) {
+            failure_ = connect_failure(last_net_error());
         }
         if (connected && set_blocking(s, true)) {
             fd_ = static_cast<std::intptr_t>(s);
@@ -167,6 +203,9 @@ Status TcpStream::open(std::string_view host, uint16_t port, uint32_t timeout_ms
         close_native(s);
     }
     freeaddrinfo(res);
+    if (result == Status::Ok) {
+        failure_ = OpenFailure::Unknown;
+    }
     return result;
 }
 

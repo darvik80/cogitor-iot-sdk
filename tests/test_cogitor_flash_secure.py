@@ -65,7 +65,7 @@ elif cmd == "verify_signature":
         sys.exit(5)
 elif cmd == "digest_rsa_public_key":
     output = opt(("--output", "-o"))
-    raw = bytes.fromhex(os.environ.get("FAKE_DIGEST_HEX", "44" * 32))
+    raw = bytes.fromhex(os.environ.get("FAKE_DIGEST_HEX") or "44" * 32)
     pathlib.Path(output).write_bytes(raw)
 '''
 

@@ -15,6 +15,10 @@
 
 namespace cogitor::ota {
 
+/// Capacity of the composed download-failure wording: "download failed: TLS
+/// certificate not trusted" plus a three-digit HTTP status is the longest case.
+inline constexpr std::size_t COGITOR_OTA_REASON_MAX = 48;
+
 enum class Outcome : uint8_t {
     Completed,
     InvalidManifest,
@@ -53,10 +57,14 @@ public:
 private:
     enum class SinkFailure : uint8_t { None, Cancelled, SizeMismatch, TooLarge, FlashFailed };
 
+    /// `o/p` wording for a failed fetch: the HTTP status or the transport class
+    /// when the downloader can name them, the generic sentence otherwise.
+    std::string_view describe_download(Status st, const DownloadError& error) noexcept;
+
     Status on_chunk(std::span<const uint8_t> data) noexcept;
     bool is_cancelled() noexcept;
     void report(int step, std::string_view desc) noexcept;
-    Outcome abort_with(Outcome outcome, int step, const char* desc) noexcept;
+    Outcome abort_with(Outcome outcome, int step, std::string_view desc) noexcept;
     Outcome complete_success() noexcept;
 
     Downloader& downloader_;
@@ -67,6 +75,7 @@ private:
     CancelCallback cancel_{};
     std::string_view module_{};
     FixedString<COGITOR_OTA_SHA256_MAX> expected_sha256_{};
+    FixedString<COGITOR_OTA_REASON_MAX> reason_{};
     core::Sha256 sha_{};
     uint64_t size_ = 0;
     uint64_t max_bytes_ = 0;

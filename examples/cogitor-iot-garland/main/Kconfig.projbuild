@@ -56,6 +56,27 @@ menu "Cogitor IoT garland example"
             above, so both transports can share iot-mqtt.cogitor.dev until a
             dedicated CoAP endpoint exists.
 
+    config COGITOR_GARLAND_OTA_CA_BUNDLE
+        bool "Verify firmware downloads against the esp-idf CA bundle"
+        depends on COGITOR_EXTRA_OTA
+        default n
+        select MBEDTLS_CERTIFICATE_BUNDLE
+        help
+            Uses hal::TlsConfig::Trust::Bundle (esp_crt_bundle) for the HTTPS download
+            stream instead of the pinned CA PEM. Pick this when the download URL is served
+            under a public CA (Let's Encrypt, CDN) while the broker keeps a private root;
+            the device then needs no extra root in main/certs.
+
+            CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_NONE makes the bundle empty and the
+            handshake fails; keep FULL or CMN. To trust a private root and the public roots
+            on one connection, add it to the bundle with CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE
+            and CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE_PATH instead of switching streams.
+
+            The bundle is ~67 KB of read-only data. esp-idf enables
+            CONFIG_MBEDTLS_CERTIFICATE_BUNDLE by default, so a profile that never trimmed it
+            pays nothing; a profile that sets it to n grows by ~64 KB when this option is
+            turned on.
+
     config COGITOR_GARLAND_PRODUCT_ID
         string "Cogitor product id"
         default ""

@@ -19,12 +19,16 @@ public:
     Status fetch(const Url& url, ChunkSink sink,
                  uint64_t& content_length) override;
 
+    DownloadError last_error() const noexcept override { return error_; }
+
 private:
     Status on_chunk(std::span<const uint8_t> data) noexcept;
 
+    hal::Stream& stream_;
     http::Client client_;
     ChunkSink sink_{};
     const http::Response* response_ = nullptr;
+    DownloadError error_{};
 };
 
 } // namespace cogitor::ota

@@ -30,13 +30,19 @@ bool parse_decimal_u64(std::string_view text, uint64_t& out) noexcept
 
 HttpDownloader::HttpDownloader(hal::Stream& stream,
                                const http::ClientOptions& opts) noexcept
-    : client_(stream, opts)
+    : stream_(stream), client_(stream, opts)
 {
 }
 
 Status HttpDownloader::on_chunk(std::span<const uint8_t> data) noexcept
 {
-    if (response_ == nullptr || response_->status != http::status::Ok) {
+    if (response_ == nullptr) {
+        return Status::InvalidArg;
+    }
+    if (response_->status != http::status::Ok) {
+        // A body the server should not have sent is refused here, so the status is
+        // recorded on the way out rather than after request() returns.
+        error_.http_status = response_->status;
         return Status::IoError;
     }
     if (!sink_) {
@@ -49,6 +55,7 @@ Status HttpDownloader::fetch(const Url& url, ChunkSink sink,
                              uint64_t& content_length)
 {
     content_length = 0;
+    error_ = {};
     if (!sink) {
         return Status::InvalidArg;
     }
@@ -99,9 +106,12 @@ Status HttpDownloader::fetch(const Url& url, ChunkSink sink,
     sink_ = {};
     response_ = nullptr;
     if (st != Status::Ok) {
+        // Unknown after a successful connect: the break happened mid-transfer.
+        error_.link = stream_.open_failure();
         return st;
     }
     if (response.status != http::status::Ok) {
+        error_.http_status = response.status;
         return Status::IoError;
     }
 

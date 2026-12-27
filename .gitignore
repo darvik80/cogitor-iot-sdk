@@ -1,6 +1,7 @@
 build/
 build-*/
 cmake-build-*/
+deps/
 .idea/
 __pycache__/
 *.pyc
@@ -8,3 +9,7 @@ __pycache__/
 # ESP-IDF generated config
 sdkconfig
 sdkconfig.old
+
+# Bench platform root CA and credentials (never committed)
+sdkconfig.defaults.local*
+examples/*/main/certs/local_ca.pem*
