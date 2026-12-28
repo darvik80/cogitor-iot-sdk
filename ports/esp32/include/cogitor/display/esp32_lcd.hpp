@@ -65,7 +65,6 @@ private:
     Pins pins_;
     hal::esp32::Spi spi_;
     hal::esp32::GpioPin dc_;
-    hal::esp32::GpioPin cs_;
     hal::esp32::GpioPin rst_;
     hal::esp32::GpioPin blk_;
     cogitor::display::Lcd lcd_;
