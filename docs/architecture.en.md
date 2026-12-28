@@ -269,7 +269,7 @@ sequenceDiagram
     end
 ```
 
-`ServiceManager` orders the lifecycle statically: a slot may depend only on earlier slots, so the dependency graph is acyclic by construction. On an `init()` or `start()` error, already started services are rolled back in reverse order.
+`ServiceManager` orders the lifecycle statically: a slot may depend only on earlier slots, so the dependency graph is acyclic by construction. On an `init()` or `start()` error, already started services are rolled back in reverse order. `add(T&)` records the concrete service type and makes it retrievable with `get<T>()` without RTTI: the type token is the address of a static variable inside a function template, identical across translation units. A service added through the base reference `add(Service&)` carries no type and is not found by `get<T>()`.
 
 ```mermaid
 stateDiagram-v2

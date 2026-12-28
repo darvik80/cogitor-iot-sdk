@@ -1,11 +1,26 @@
 #pragma once
 
+#include <concepts>
 #include <cstdint>
+#include <type_traits>
 
 #include "cogitor/app/service.hpp"
 #include "cogitor/core/config.hpp"
 
 namespace cogitor::app {
+
+namespace detail {
+
+/// Address unique to T: a function-local static of an inline function template
+/// is shared across translation units, so equality needs no RTTI.
+template <typename T>
+const void* service_type_token() noexcept
+{
+    static const char token = 0;
+    return &token;
+}
+
+} // namespace detail
 
 /// Static lifecycle table. depends_mask may reference only earlier slots,
 /// so the dependency graph is acyclic by construction.
@@ -13,6 +28,7 @@ class ServiceManager {
 public:
     static constexpr uint8_t kMaxServices = COGITOR_APP_MAX_SERVICES;
 
+    /// Adds a service without type information: get<T>() will not find it.
     bool add(Service& service, uint32_t depends_mask = 0) noexcept
     {
         if (count_ >= kMaxServices || service.name() == nullptr) {
@@ -23,10 +39,45 @@ public:
             return false;
         }
         slots_[count_].service = &service;
+        slots_[count_].type = nullptr;
         slots_[count_].depends = depends_mask;
         slots_[count_].state = State::Added;
         ++count_;
         return true;
+    }
+
+    /// Adds a service and records its concrete type for get<T>().
+    template <typename T>
+        requires std::derived_from<T, Service> && (!std::is_const_v<T>)
+    bool add(T& service, uint32_t depends_mask = 0) noexcept
+    {
+        if (!add(static_cast<Service&>(service), depends_mask)) {
+            return false;
+        }
+        slots_[count_ - 1].type = detail::service_type_token<T>();
+        return true;
+    }
+
+    /// First service registered as concrete type T, or nullptr. Services added
+    /// through the Service& overload carry no type and are never returned.
+    template <typename T>
+        requires std::derived_from<T, Service> && (!std::is_const_v<T>)
+    T* get() noexcept
+    {
+        const void* const token = detail::service_type_token<T>();
+        for (uint8_t i = 0; i < count_; ++i) {
+            if (slots_[i].type == token) {
+                return static_cast<T*>(slots_[i].service);
+            }
+        }
+        return nullptr;
+    }
+
+    template <typename T>
+        requires std::derived_from<T, Service> && (!std::is_const_v<T>)
+    const T* get() const noexcept
+    {
+        return const_cast<ServiceManager*>(this)->get<T>();
     }
 
     /// init()+start() in order; on failure stops everything already brought up.
@@ -79,6 +130,7 @@ private:
     enum class State : uint8_t { Added = 0, Initialized, Running };
     struct Slot {
         Service* service = nullptr;
+        const void* type = nullptr;
         uint32_t depends = 0;
         State state = State::Added;
     };

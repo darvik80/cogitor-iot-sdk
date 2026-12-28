@@ -19,7 +19,7 @@ if(CONFIG_COGITOR_GARLAND_TRANSPORT_MQTT OR CONFIG_COGITOR_EXTRA_OTA)
 endif()
 
 idf_component_register(
-    SRCS "main.cpp"
+    SRCS "main.cpp" "garland_app.cpp"
     INCLUDE_DIRS ""
     EMBED_TXTFILES ${cogitor_garland_embed}
     REQUIRES

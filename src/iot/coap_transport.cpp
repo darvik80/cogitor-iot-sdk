@@ -379,7 +379,7 @@ void CoapTransport::send_heartbeat() noexcept
     append_bytes(buf, sizeof(buf), len, "{\"id\":\"");
     append_uint(buf, sizeof(buf), len, ++heartbeat_seq_);
     append_bytes(buf, sizeof(buf), len, "\",\"online\":true");
-    if (opts_.epoch_clock != nullptr) {
+    if (opts_.epoch_clock) {
         const uint64_t epoch_ms = opts_.epoch_clock();
         if (epoch_ms >= kMinSyncedEpochMs) {
             append_bytes(buf, sizeof(buf), len, ",\"ts\":");

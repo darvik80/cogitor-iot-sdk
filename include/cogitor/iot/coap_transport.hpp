@@ -4,6 +4,7 @@
 #include <span>
 #include <string_view>
 
+#include "cogitor/core/function_ref.hpp"
 #include "cogitor/core/result.hpp"
 #include "cogitor/hal/datagram.hpp"
 #include "cogitor/hal/dtls.hpp"
@@ -21,7 +22,7 @@ enum class CoapSecurity : uint8_t {
 
 struct CoapTransportOptions {
     using ClockFn = uint32_t (*)() noexcept;
-    using EpochFn = uint64_t (*)() noexcept;
+    using EpochFn = cogitor::function_ref<uint64_t()>;
 
     CoapSecurity security = CoapSecurity::DtlsPsk;
     std::string_view host;       ///< Empty: DeviceConfig::host
@@ -45,7 +46,7 @@ struct CoapTransportOptions {
     uint32_t reconnect_max_ms = 60000;
 
     ClockFn clock = nullptr;        ///< Monotonic milliseconds; nullptr: hal::now_ms
-    EpochFn epoch_clock = nullptr;  ///< Unix epoch milliseconds; nullptr: omit heartbeat ts
+    EpochFn epoch_clock = {};       ///< Unix epoch milliseconds; empty: omit heartbeat ts
 };
 
 /// Cogitor IoT protocol v1 over CoAP (RFC 7252) with Observe and Block1/Block2.

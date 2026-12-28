@@ -197,6 +197,14 @@ private:
     }
 };
 
+struct AuxService final : cogitor::app::Service {
+    const char* name() const noexcept override { return "aux"; }
+    bool init() noexcept override { return true; }
+    bool start() noexcept override { return true; }
+    void stop() noexcept override {}
+    bool healthy() const noexcept override { return true; }
+};
+
 void test_service_manager()
 {
     using cogitor::app::ServiceManager;
@@ -212,11 +220,14 @@ void test_service_manager()
     }
 
     CHECK(!mgr.add(s0, 1u));
+    CHECK(mgr.get<RecService>() == nullptr);
     CHECK(mgr.add(s0));
+    CHECK(mgr.get<RecService>() == &s0);
     CHECK(!mgr.add(s1, 3u));
     CHECK(mgr.add(s1, 1u));
     CHECK(mgr.add(s2, 3u));
     CHECK_EQ_INT(mgr.count(), 3);
+    CHECK(mgr.get<RecService>() == &s0);
 
     CHECK(mgr.bring_up());
     CHECK(std::string_view(log) == "ISISIS");
@@ -284,6 +295,29 @@ void test_service_manager()
     }
     CHECK_EQ_INT(added, max);
     CHECK_EQ_INT(full.count(), max);
+
+    // Typed lookup returns the first service of the concrete type.
+    ServiceManager registry;
+    CHECK(registry.get<RecService>() == nullptr);
+    CHECK(registry.get<AuxService>() == nullptr);
+    RecService r1("r1");
+    RecService r2("r2");
+    AuxService aux;
+    CHECK(registry.add(aux));
+    CHECK(registry.add(r1));
+    CHECK(registry.add(r2));
+    CHECK(registry.get<AuxService>() == &aux);
+    CHECK(registry.get<RecService>() == &r1);
+    const ServiceManager& const_registry = registry;
+    CHECK(const_registry.get<AuxService>() == &aux);
+    CHECK(const_registry.get<RecService>() == &r1);
+
+    // A service added through the Service base carries no type token.
+    ServiceManager untyped;
+    AuxService only;
+    cogitor::app::Service& base = only;
+    CHECK(untyped.add(base));
+    CHECK(untyped.get<AuxService>() == nullptr);
 }
 
 } // namespace
