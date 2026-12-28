@@ -189,7 +189,12 @@ jobs:
       - name: Provision the toolchain and CMSIS headers
         run: |
           sh tools/ci/deps.sh ensure stm32
-          sh tools/ci/deps.sh env arm-gnu-linux | sed 's/^export //' >> "$GITHUB_ENV"
+          # An env file stores the text verbatim, so `deps.sh env` - quoted because it is
+          # meant for `eval` - would put literal quotes around the value and break PATH.
+          # `path` prints a bare directory and GITHUB_PATH prepends to PATH for later steps.
+          root=$(sh tools/ci/deps.sh path arm-gnu-linux)
+          echo "ARM_GNU_TOOLCHAIN_PATH=$root" >> "$GITHUB_ENV"
+          echo "$root/bin" >> "$GITHUB_PATH"
       - name: Configure
         env:
           PSRAM_ARGS: ${{ matrix.psram == 'on' && '-DCOGITOR_PREFER_PSRAM=ON -DCOGITOR_STM32_PSRAM_BSS=ON' || '' }}
@@ -237,7 +242,11 @@ jobs:
       - name: Provision the vendor trees
         run: |
           sh tools/ci/deps.sh ensure example
-          sh tools/ci/deps.sh env arm-gnu-linux | sed 's/^export //' >> "$GITHUB_ENV"
+          # See the toolchain step of the `stm32` job: an env file keeps the quotes, so
+          # the toolchain travels through `path` plus GITHUB_PATH instead of `env`.
+          root=$(sh tools/ci/deps.sh path arm-gnu-linux)
+          echo "ARM_GNU_TOOLCHAIN_PATH=$root" >> "$GITHUB_ENV"
+          echo "$root/bin" >> "$GITHUB_PATH"
       # No token, no Wi-Fi credentials and no real CA: the build is the subject, and
       # the example configures without them (the node then logs that the platform is
       # not provisioned rather than connecting, which is the CI image's intent).
@@ -283,7 +292,10 @@ jobs:
       # Dropping COGITOR_STM32_TLS looks identical unless the handshake is looked for.
       - name: Assert TLS is compiled in
         run: |
-          arm-none-eabi-nm build-example/netbridge_stm32.elf > symbols.txt
+          # Resolved through the lock's toolchain rather than PATH: the runner image ships
+          # no arm-none-eabi binaries, so a bare name here would only work by accident.
+          nm="$ARM_GNU_TOOLCHAIN_PATH/bin/arm-none-eabi-nm"
+          "$nm" build-example/netbridge_stm32.elf > symbols.txt
           grep -q "mbedtls_ssl_handshake$" symbols.txt
           grep -q "mbedtls_x509_crt_parse$" symbols.txt
           grep -q "mbedtls_tls.cpp.obj" build-example/netbridge_stm32.map
@@ -292,10 +304,12 @@ jobs:
           ELF: build-example/netbridge_stm32.elf
         run: |
           python3 - "$ELF" "$PROVISIONING_SECTOR" <<'PY'
-          import subprocess, sys
+          import os, subprocess, sys
 
           elf, limit = sys.argv[1], int(sys.argv[2], 16)
-          out = subprocess.run(["arm-none-eabi-readelf", "-lW", elf],
+          readelf = os.path.join(os.environ["ARM_GNU_TOOLCHAIN_PATH"], "bin",
+                                 "arm-none-eabi-readelf")
+          out = subprocess.run([readelf, "-lW", elf],
                                capture_output=True, text=True, check=True).stdout
           top = 0
           for line in out.splitlines():

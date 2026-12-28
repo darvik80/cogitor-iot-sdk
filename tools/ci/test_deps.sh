@@ -630,6 +630,13 @@ if (eval "$envs"
 else
     bad "eval-ing deps.sh env did not put the toolchain on PATH: $envs"
 fi
+# The workflows put `path` into the runner's env files, which store a line verbatim: a
+# quote in this answer would travel into the value and the toolchain would vanish.
+p=$(COGITOR_DEPS_LOCK="$lock" COGITOR_DEPS_DIR="$root6" $deps path tc)
+case $p in
+    *\"*|*\'*) bad "path came back quoted: $p" ;;
+    *) [ -n "$p" ] && pass || bad "path printed nothing for a resolved toolchain" ;;
+esac
 run "verify reports the compiler version" ok "GCC 15.2.1" "$lock" "$root6" \
     ARM_GNU_TOOLCHAIN_PATH="$fake" -- verify tc
 run "a mismatched version is not reused" fail "DEPS_OFFLINE" "$lock" "$root6" \

@@ -652,9 +652,10 @@ case "$command" in
         [ "$(get "$1" kind)" = toolchain ] || die "$1: not a kind=toolchain entry"
         found=$(toolchain_root "$1") || found=$(dir_of "$1")
         # The root is printed the way a native build system reads it, while the PATH entry
-        # stays in this shell's form; both are fully expanded, so the same two lines work
-        # for `eval` inside a step and for the runner's environment file, which does not
-        # expand anything.
+        # stays in this shell's form. The quotes are load-bearing for `eval` — a Windows
+        # root sits under "Program Files" — and a runner env file stores the line verbatim,
+        # so it would carry those quotes into the value: workflows take the directory from
+        # `path` and write it unquoted to $GITHUB_ENV/$GITHUB_PATH instead.
         printf "export ARM_GNU_TOOLCHAIN_PATH='%s'\n" "$(printable "$found")"
         printf 'export PATH="%s:%s"\n' "$found/bin" "$PATH"
         ;;
