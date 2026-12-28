@@ -1,0 +1,13 @@
+version: "1.0.0"
+description: "Cogitor IoT protocol v1 session with transport-neutral MQTT and CoAP transports."
+dependencies:
+  idf: ">=5.3"
+  cogitor-core:
+    version: "1.0.0"
+    path: ../cogitor-core
+  cogitor-mqtt:
+    version: "1.0.0"
+    path: ../cogitor-mqtt
+  cogitor-coap:
+    version: "1.0.0"
+    path: ../cogitor-coap

@@ -1,0 +1,16 @@
+version: "1.0.0"
+description: "Cogitor IoT SDK application layer: Service, ServiceManager, IotService, MetricsService, MotorService."
+dependencies:
+  idf: ">=5.3"
+  cogitor-core:
+    version: "1.0.0"
+    path: ../cogitor-core
+  cogitor-iot:
+    version: "1.0.0"
+    path: ../cogitor-iot
+  cogitor-motor:
+    version: "1.0.0"
+    path: ../cogitor-motor
+  cogitor-ota:
+    version: "1.0.0"
+    path: ../cogitor-ota

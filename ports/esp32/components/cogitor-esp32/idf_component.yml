@@ -1,0 +1,10 @@
+version: "1.0.0"
+description: "Cogitor IoT SDK ESP-IDF port: Wi-Fi link, TLS/TCP/UDP streams, NVS storage, GPIO/SPI/I2C/PWM/LED drivers, OTA target."
+dependencies:
+  idf: ">=5.3"
+  cogitor-core:
+    version: "1.0.0"
+    path: ../cogitor-core
+  cogitor-ota:
+    version: "1.0.0"
+    path: ../cogitor-ota

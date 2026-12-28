@@ -1,0 +1,7 @@
+version: "1.0.0"
+description: "Cogitor IoT SDK native HTTP/1.1 client and server over cogitor::hal::Stream (optional extra)."
+dependencies:
+  idf: ">=5.3"
+  cogitor-core:
+    version: "1.0.0"
+    path: ../cogitor-core

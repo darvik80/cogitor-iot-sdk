@@ -9,6 +9,9 @@ __pycache__/
 # ESP-IDF generated config
 sdkconfig
 sdkconfig.old
+# The component manager records the absolute path of the machine that ran the build
+# ("source.path" in dependencies.lock), so this file is a build product, not a pin.
+dependencies.lock
 
 # Bench platform root CA and credentials (never committed)
 sdkconfig.defaults.local*

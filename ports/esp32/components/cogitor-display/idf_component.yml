@@ -1,0 +1,7 @@
+version: "1.0.0"
+description: "Cogitor IoT SDK SPI LCD extra: RGB565 GC9A01/ST7789 driver over cogitor::hal::Spi (optional extra)."
+dependencies:
+  idf: ">=5.3"
+  cogitor-core:
+    version: "1.0.0"
+    path: ../cogitor-core

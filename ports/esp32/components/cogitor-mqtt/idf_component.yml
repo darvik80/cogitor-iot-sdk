@@ -1,0 +1,7 @@
+version: "1.0.0"
+description: "Cogitor IoT SDK MQTT 5 codec over cogitor::hal::Stream."
+dependencies:
+  idf: ">=5.3"
+  cogitor-core:
+    version: "1.0.0"
+    path: ../cogitor-core

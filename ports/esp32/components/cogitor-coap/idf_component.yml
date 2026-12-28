@@ -1,0 +1,7 @@
+version: "1.0.0"
+description: "Cogitor IoT SDK CoAP codec and client over cogitor::hal::Datagram."
+dependencies:
+  idf: ">=5.3"
+  cogitor-core:
+    version: "1.0.0"
+    path: ../cogitor-core

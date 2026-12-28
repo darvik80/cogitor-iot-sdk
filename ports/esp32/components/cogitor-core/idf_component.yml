@@ -1,0 +1,4 @@
+version: "1.0.0"
+description: "Cogitor IoT SDK core: Loop, JSON, Result, fixed-capacity containers and HAL contracts."
+dependencies:
+  idf: ">=5.3"
