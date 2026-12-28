@@ -4,7 +4,9 @@
 # instance that is not possible: actions/checkout runs Node inside the job
 # container and the IDF image has no Node, so the job never reaches its first
 # step. Builds go through tools/ci/idf-docker.sh, which starts the IDF image as a
-# sibling of the job container and reuses its mounts and network namespace.
+# sibling of the job container and reuses its mounts and network namespace. The tag
+# is deps.lock's [idf] entry, and the container reports its own version back against
+# that entry, so this file carries no copy of the pin.
 #
 # Keep this file named like the GitHub one: Gitea registers .gitea/workflows and
 # .github/workflows, and the same name here is what stops the GitHub variant from
@@ -20,6 +22,7 @@ on:
       - "ports/**"
       - "examples/**"
       - "cmake/**"
+      - "deps.lock"
       - "tools/ci/**"
       - "CMakeLists.txt"
       - ".gitea/workflows/esp32.yml"
@@ -29,9 +32,6 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  IDF_IMAGE: espressif/idf:release-v5.5
 
 jobs:
   # Same profiles and the same assertions as the GitHub workflow; the profiles
@@ -119,17 +119,14 @@ jobs:
     # This example is a plain ESP32, unlike the garland matrix.
     env:
       IDF_TARGET: esp32
-      # netbridge lives on this instance too, so the example builds against the copy
-      # the runner can reach without leaving the LAN. github.server_url is the
-      # address the runner was told to talk to, so nothing here names a host and the
-      # job follows the instance it runs on. The repository is public, which matters:
-      # this instance hands jobs no token, so a private source could not be cloned.
-      NETBRIDGE_URL: ${{ github.server_url }}/darvik/cogitor-netbridge.git
-      NETBRIDGE_REF: master
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch the netbridge repository
-        run: git clone --depth 1 --branch "${NETBRIDGE_REF}" "${NETBRIDGE_URL}" "${GITHUB_WORKSPACE}/netbridge"
+      # netbridge is pinned in deps.lock, and this instance is that entry's mirror, so the
+      # tree arrives from the LAN copy rather than from github.com. The entry's rev is
+      # checked whichever origin served it, and the repository has to be public: this
+      # instance hands jobs no token, so a private source could not be cloned.
+      - name: Provision the netbridge repository
+        run: sh tools/ci/deps.sh ensure netbridge
       - name: Build
         working-directory: examples/netbridge/esp32
         run: >
@@ -137,7 +134,7 @@ jobs:
           idf.py -B build -DIDF_TARGET="${IDF_TARGET}"
           -DSDKCONFIG="${GITHUB_WORKSPACE}/examples/netbridge/esp32/build/sdkconfig"
           -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure"
-          -DCOGITOR_NETBRIDGE_DIR="${GITHUB_WORKSPACE}/netbridge" build
+          -DCOGITOR_NETBRIDGE_DIR="$(sh "${GITHUB_WORKSPACE}/tools/ci/deps.sh" path netbridge)" build
       - name: Assert the example was built for its own chip
         working-directory: examples/netbridge/esp32
         run: grep -q '^CONFIG_IDF_TARGET="esp32"$' build/sdkconfig

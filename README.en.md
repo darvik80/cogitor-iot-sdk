@@ -68,6 +68,36 @@ cmake --build build/host
 ctest --test-dir build/host --output-on-failure
 ```
 
+### External trees and the toolchain
+
+The build downloads nothing: for an embedded project a silent fetch of a TLS library at
+configure time is exactly what must not happen. Instead `deps.lock` holds one section per
+external tree, toolchain and container image (origin, ref, commit, sha256, probe files), and
+`tools/ci/deps.sh` — when a person or a workflow asks — brings the tree into `deps/` and
+prints the path that then goes into CMake:
+
+```bash
+sh tools/ci/deps.sh check            # lock validation: offline, no network
+sh tools/ci/test_deps.sh             # 99 self-test checks of the fetcher, on local fixtures
+sh tools/ci/deps.sh ensure fs        # littlefs + SPIFFS
+sh tools/ci/deps.sh ensure stm32     # Arm GCC 15.2.1 (xPack) + CMSIS core/h7/f4
+sh tools/ci/deps.sh ensure example   # FreeRTOS, lwIP, mbedTLS, netbridge + the toolchain
+eval "$(sh tools/ci/deps.sh env arm-gnu-linux)"   # ARM_GNU_TOOLCHAIN_PATH + PATH
+
+cmake -S . -B build/host -G Ninja -DCOGITOR_FS_LITTLEFS=ON \
+  -DCOGITOR_LITTLEFS_DIR="$(sh tools/ci/deps.sh path littlefs)" \
+  -DCOGITOR_FS_SPIFFS=ON -DCOGITOR_SPIFFS_DIR="$(sh tools/ci/deps.sh path spiffs/src)"
+```
+
+`ensure` is idempotent and reads itself against the lock: a tag that moved, or a mirror that
+diverged from the origin, is an error rather than a quiet substitution. `policy = head` is
+allowed where this repository deliberately follows a branch (CMSIS `master`, netbridge
+`master`) — there drift is reported as a warning. Entries are checked by the same `probe`
+files CMake looks for, so a satisfied `ensure` cannot leave behind a tree that fails to
+configure. Environment knobs: `COGITOR_DEPS_DIR`, `COGITOR_DEPS_LOCK`, `DEPS_OFFLINE=1`,
+`DEPS_SKIP_MIRROR=1`, `DEPS_DIR_<ID>` (a caller's checkout is used as given and never
+rewritten) and `GIT_DEPTH`.
+
 On Linux (Debian/Ubuntu/Raspberry Pi OS) the Linux port is added automatically when `CMAKE_SYSTEM_NAME=Linux`; the test executable is `cogitor_tests_linux`.
 
 Native selection of components and build options without Python scripts:
@@ -151,7 +181,17 @@ refuses to connect instead of silently falling back to plaintext. The
 listening-socket abstraction, so `bind`/`accept` live in `net/tcp_listener.hpp`.
 
 ```bash
-cmake -S examples/netbridge/stm32 -B build/stm32-netbridge -G Ninja   -DARM_GNU_TOOLCHAIN_PATH=<arm-none-eabi>   -DCOGITOR_FREERTOS_DIR=<FreeRTOS-Kernel> -DCOGITOR_LWIP_DIR=<lwip>   -DCOGITOR_MBEDTLS_DIR=<mbedtls>   -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS="<cmsis>/h7;<cmsis>"   -DCOGITOR_NETBRIDGE_DIR=<netbridge>   -DCOGITOR_EXAMPLE_HOST=<host> -DCOGITOR_EXAMPLE_PRODUCT_ID=Main   -DCOGITOR_EXAMPLE_DEVICE_ID=<device> -DCOGITOR_EXAMPLE_CA_FILE=<ca.pem>
+sh tools/ci/deps.sh ensure example          # FreeRTOS, lwIP, mbedTLS, CMSIS, netbridge + Arm GCC
+eval "$(sh tools/ci/deps.sh env arm-gnu-linux)"    # on Windows the id is arm-gnu-windows
+cmake -S examples/netbridge/stm32 -B build/stm32-netbridge -G Ninja \
+  -DARM_GNU_TOOLCHAIN_PATH="$ARM_GNU_TOOLCHAIN_PATH" \
+  -DCOGITOR_FREERTOS_DIR="$(sh tools/ci/deps.sh path freertos)" \
+  -DCOGITOR_LWIP_DIR="$(sh tools/ci/deps.sh path lwip)" \
+  -DCOGITOR_MBEDTLS_DIR="$(sh tools/ci/deps.sh path mbedtls)" \
+  -DCOGITOR_NETBRIDGE_DIR="$(sh tools/ci/deps.sh path netbridge)" \
+  -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS="$(sh tools/ci/deps.sh path cmsis_core/CMSIS/Core/Include);$(sh tools/ci/deps.sh path cmsis_device_h7/Include)" \
+  -DCOGITOR_EXAMPLE_HOST=<host> -DCOGITOR_EXAMPLE_PRODUCT_ID=Main \
+  -DCOGITOR_EXAMPLE_DEVICE_ID=<device> -DCOGITOR_EXAMPLE_CA_FILE=<ca.pem>
 cmake --build build/stm32-netbridge            # .elf/.bin/.hex + sizes
 cmake --build build/stm32-netbridge --target flash
 ```
@@ -170,11 +210,11 @@ Details: [`examples/netbridge/stm32/README.en.md`](examples/netbridge/stm32/READ
 
 ## CI
 
-- `.github/workflows/ci.yml` — the ports that need no hardware: the host matrix over every documented option combination (default, OTA off, HTTP/WS off, WS off, garland+display, adapters, `COGITOR_PREFER_PSRAM`) with `ctest`, the Linux port (`CMAKE_SYSTEM_NAME=Linux`), a host build with littlefs/SPIFFS, and negative configuration checks (`COGITOR_EXTRA_WS` without HTTP and `COGITOR_FS_LITTLEFS` without `COGITOR_LITTLEFS_DIR` must fail at configure). A separate matrix job cross-compiles `ports/stm32` for H743/F407 with PSRAM disabled and enabled against ST CMSIS headers. The `stm32-netbridge-example` job builds `examples/netbridge/stm32` against pristine upstream trees (FreeRTOS, lwIP, mbedTLS, CMSIS, netbridge) and asserts two things about the image: TLS really is in it (`mbedtls_ssl_handshake`/`mbedtls_x509_crt_parse` in the symbol table), and its top stays clear of the `0x081E0000` sector. The throwaway CA the job generates is what makes that check mean anything — with an empty CA the compiler dead-code eliminates the whole TLS stack and the assertion would be trivially green.
-- `.github/workflows/esp32.yml` — the examples inside the `espressif/idf:release-v5.5` container: `examples/cogitor-iot-garland` with the base/CoAP/OTA/OTA-CA-bundle/OTA-slots/OTA-slots-bundle/PSRAM/PSRAM-BSS profiles; every OTA profile is layered on top of a two-app-slot table — `sdkconfig.defaults.secure` + `partitions_secure.csv` for a locked board and `sdkconfig.defaults.slots` + `partitions_ota.csv` for a plain one — so OTA works without Secure Boot. The build step of the `netbridge` job passes `-DSDKCONFIG` to keep the matrix profiles' configurations isolated. That job builds for a plain `esp32` (the garland matrix is `esp32s3`) with `sdkconfig.defaults.secure` and greps the resolved `sdkconfig`: the profile must land on RSA Secure Boot v2 (`CONFIG_ESP32_REV_MIN=3`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`, `CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y`, v1 off) rather than silently on v1.
+- `.github/workflows/ci.yml` — the `deps` job comes first: `deps.sh check` plus 99 offline self-test checks, so a broken lock fails on its own instead of inside the first build that needs a tree. Then the ports that need no hardware: the host matrix over every documented option combination (default, OTA off, HTTP/WS off, WS off, garland+display, adapters, `COGITOR_PREFER_PSRAM`) with `ctest`, the Linux port (`CMAKE_SYSTEM_NAME=Linux`), a host build with littlefs/SPIFFS, and negative configuration checks (`COGITOR_EXTRA_WS` without HTTP and `COGITOR_FS_LITTLEFS` without `COGITOR_LITTLEFS_DIR` must fail at configure). A separate matrix job cross-compiles `ports/stm32` for H743/F407 with PSRAM disabled and enabled against ST CMSIS headers. The `stm32-netbridge-example` job builds `examples/netbridge/stm32` against pristine upstream trees (FreeRTOS, lwIP, mbedTLS, CMSIS, netbridge) and asserts two things about the image: TLS really is in it (`mbedtls_ssl_handshake`/`mbedtls_x509_crt_parse` in the symbol table), and its top stays clear of the `0x081E0000` sector. The throwaway CA the job generates is what makes that check mean anything — with an empty CA the compiler dead-code eliminates the whole TLS stack and the assertion would be trivially green.
+- `.github/workflows/esp32.yml` — the examples inside the `espressif/idf:release-v5.5` container, each job opening with `deps.sh verify idf` (the image that is actually running must agree with the lock's `[idf]` entry, otherwise CI is building under a different IDF than it reports): `examples/cogitor-iot-garland` with the base/CoAP/OTA/OTA-CA-bundle/OTA-slots/OTA-slots-bundle/PSRAM/PSRAM-BSS profiles; every OTA profile is layered on top of a two-app-slot table — `sdkconfig.defaults.secure` + `partitions_secure.csv` for a locked board and `sdkconfig.defaults.slots` + `partitions_ota.csv` for a plain one — so OTA works without Secure Boot. The build step of the `netbridge` job passes `-DSDKCONFIG` to keep the matrix profiles' configurations isolated, and its tree arrives through `deps.sh ensure netbridge` and is handed to CMake as `deps.sh path netbridge`. That job builds for a plain `esp32` (the garland matrix is `esp32s3`) with `sdkconfig.defaults.secure` and greps the resolved `sdkconfig`: the profile must land on RSA Secure Boot v2 (`CONFIG_ESP32_REV_MIN=3`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`, `CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y`, v1 off) rather than silently on v1.
 - no secrets are involved in CI: the repository carries no tokens, signing keys or Wi-Fi passwords, so the ESP32 gate is compile, link and partition fit; on-board behaviour is verified locally with `tools/cogitor_flash_secure.py`.
-- external code versions (IDF image, CMSIS, littlefs, SPIFFS) are pinned in the workflow `env:` blocks and paths are built from `${GITHUB_WORKSPACE}`. SPIFFS is fetched from `pellepl/spiffs` at the very commit Espressif vendors as the `components/spiffs/spiffs` submodule, so CI builds the same code the ESP32 port points at by default through `CONFIG_COGITOR_FS_SPIFFS`; the old `spiffs/spiffs` path no longer exists (404).
-- a local STM32 cross-build needs the target's C++ headers: `gcc-arm-none-eabi` does not ship them, so `libstdc++-arm-none-eabi-newlib` is required (the CI install step adds it).
+- external code versions (the IDF image, CMSIS, littlefs, SPIFFS, FreeRTOS, lwIP, mbedTLS, netbridge and Arm GCC itself) are pinned in `deps.lock`, not in the workflows: a job only calls `tools/ci/deps.sh ensure <set>` and substitutes `path`/`env` into the configure command, so the GitHub and Gitea copies of CI cannot drift apart on a pin. The IDF image is checked from the inside, by comparing the running container against `[idf]`. SPIFFS is fetched from `pellepl/spiffs` at the very commit Espressif vendors as the `components/spiffs/spiffs` submodule, so CI builds the same code the ESP32 port points at by default through `CONFIG_COGITOR_FS_SPIFFS`; the old `spiffs/spiffs` path no longer exists (404).
+- CI no longer installs a compiler from apt: xPack arm-none-eabi-gcc 15.2.1 comes out of the lock by sha256, because the published image sizes and the warning list belong to one code generator and an unpinned `gcc-arm-none-eabi` changes it whenever the runner image is rebuilt. A local cross-build through apt still needs the target's C++ headers: `gcc-arm-none-eabi` does not ship them, so `libstdc++-arm-none-eabi-newlib` is required.
 
 Locally, a host job boils down to:
 
@@ -213,13 +253,15 @@ ctest --test-dir build --output-on-failure
 | `include/cogitor/adapters/` | Optional AliCloud Alink and ThingsBoard adapters |
 | `src/` | Library target implementations, including `src/http/`, `src/ota/`, `src/ws/`, `src/sse/`, `src/garland/`, `src/extensions/`, `src/display/`, `src/fs/` and `src/fs/spiffs_config/` |
 | `ports/` | The `host`, `linux`, `stm32`, `esp32` ports (including `MemoryBlockDevice`, `FlashBlockDevice`, `EspOtaTarget`, RMT WS2812, `Esp32Lcd` and the Wi-Fi STA `WifiSta`); the `cogitor-*` ESP-IDF components live in `ports/esp32/components/` together with `Kconfig.projbuild` for `idf.py menuconfig` |
-| `tools/` | `cogitor_flash_secure.py` — signing and encrypted app flashing for ESP32 boards with Secure Boot v2 + Flash Encryption |
+| `tools/` | `cogitor_flash_secure.py` — signing and encrypted app flashing for ESP32 boards with Secure Boot v2 + Flash Encryption; `tools/ci/` — `deps.sh` (the lock's provisioner), `test_deps.sh` (its self-test) and `idf-docker.sh` (ESP-IDF as a sibling container on the Gitea runner) |
 | `integrations/netbridge/` | netbridge integration for STM32 (CMake target) and ESP32 (ESP-IDF component) |
 | `examples/cogitor-iot-garland/` | ESP-IDF example: MQTT/TLS to the IoT platform, the `iot`/`led`/`garland` extensions, blinking GPIO16/GPIO17 strips, configuration from the platform |
 | `examples/netbridge/` | STM32/ESP32 application examples built on `NetbridgeExampleApp`: ESP32 selects the transport through `CONFIG_COGITOR_EXAMPLE_TRANSPORT_MQTT`/`_COAP` (DTLS-PSK or plain UDP for CoAP) and ships `sdkconfig.defaults.secure`/`partitions_secure.csv` for a plain ESP32 (revision v3.0 or newer, see the "ESP32 with Secure Boot / Flash Encryption" section); STM32 (`stm32/`) is a standalone project speaking MQTTS (`hal::mbedtls::TlsStream`, pinned CA) with its own BSP, an lwIP `accept` path and a `cogitor::http::Server` status page |
 | `tests/` | Deterministic host tests (including `test_mem`, `test_stm32_web`, `test_http`, `test_ota`, `test_ws`, `test_garland`, `test_extensions`, `test_display`, `test_metrics`) and Linux tests; `test_cogitor_flash_secure.py` covers the secure-flash tool without hardware |
 | `cmake/` | Template of the generated memory-budget header `config_generated.hpp` |
-| `.github/workflows/` | CI: `ci.yml` (host matrix, Linux port, littlefs/SPIFFS, STM32 cross builds, configuration guards) and `esp32.yml` (ESP-IDF example builds) |
+| `.github/workflows/` | CI: `ci.yml` (dependency lock, host matrix, Linux port, littlefs/SPIFFS, STM32 cross builds, configuration guards) and `esp32.yml` (ESP-IDF example builds) |
+| `.gitea/workflows/` | the same CI for the self-hosted runner: identical file names, `nproc` instead of a fixed build width, guarded cmake/ninja installs and ESP-IDF through `tools/ci/idf-docker.sh` |
+| `deps.lock` | pins for the external trees, the Arm toolchain and the IDF image; read only by `tools/ci/deps.sh`, never by CMake |
 | `CMakePresets.json` | The `host`, `host-garland`, `stm32-h743`, `stm32-f407` presets (Windows/MinGW) for native CMake configuration |
 
 ## License

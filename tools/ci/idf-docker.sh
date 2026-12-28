@@ -15,8 +15,17 @@
 # identical, and sharing its network namespace keeps component downloads working.
 set -eu
 
-image=${IDF_IMAGE:?IDF_IMAGE must name the ESP-IDF image to build in}
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 job=${HOSTNAME:-$(hostname)}
+
+# The tag belongs to deps.lock, not to the workflow: this is the job shape that cannot
+# compute container.image, so the image is named here and the version is asserted inside
+# the container, where the lock's [idf] entry is the only source of the expectation.
+# IDF_IMAGE still overrides, for a bisect or a local run against a different tag.
+image=${IDF_IMAGE:-}
+if [ -z "$image" ]; then
+    image=$(sh "$here/deps.sh" image idf)
+fi
 
 command -v docker >/dev/null || { echo "docker is not available in this job" >&2; exit 1; }
 docker info >/dev/null || { echo "the Docker daemon is not reachable from this job" >&2; exit 1; }
@@ -27,5 +36,8 @@ exec docker run --rm \
 	-w "$PWD" \
 	-e HOME=/tmp \
 	-e IDF_TARGET="${IDF_TARGET:-}" \
+	-e COGITOR_DEPS_SH="$here/deps.sh" \
 	"$image" \
-	bash -c 'set -euo pipefail; . "$IDF_PATH/export.sh" >/dev/null; exec "$@"' bash "$@"
+	bash -c 'set -euo pipefail; . "$IDF_PATH/export.sh" >/dev/null
+	         sh "$COGITOR_DEPS_SH" verify idf
+	         exec "$@"' bash "$@"

@@ -1,0 +1,168 @@
+# cogitor-iot-sdk dependency lock
+#
+# Every source tree, toolchain and container image this repository builds
+# against that is not part of the repository itself. `tools/ci/deps.sh` reads it;
+# CMake never does — the build system keeps taking dependencies by path
+# (`COGITOR_*_DIR`, `ARM_GNU_TOOLCHAIN_PATH`), so acquiring a tree stays an
+# explicit act that a person or a workflow asks for.
+#
+# Keys per section (the section name is the dependency id):
+#
+#   kind    git | archive | toolchain | container
+#   url     upstream origin (or image name for kind=container)
+#   mirror  optional origin tried before url, for hosts where upstream is slow
+#           or blocked; the id/rev must be identical, and it is checked. Hosts
+#           that should not reach it set DEPS_SKIP_MIRROR=1
+#   ref     tag or branch to fetch (git); image tag (container);
+#           branch name to record (toolchain)
+#   rev     40-hex commit the pin was last resolved to — always the commit a ref peels to,
+#           never an annotated-tag object id, since that is what a checkout reports as
+#           HEAD; for archive/toolchain the release tag's commit is not used, so it is
+#           omitted
+#   policy  freeze (default) — HEAD must equal rev, a moved tag or a diverged
+#           mirror is an error; head — fetch rev's tip and report drift, for
+#           refs this repository does not control or deliberately follows
+#   sha256  required for archive/toolchain, checked before unpacking
+#   dir     where the tree lands under the deps root (default `<root>/deps`)
+#   probe   path(s) inside the tree that must exist — the same files CMake
+#           probes, so a satisfied `ensure` cannot be a tree that fails to
+#           configure
+#   sets    names that expand to this entry in `deps.sh ensure <set>`
+#   version expected compiler version for kind=toolchain (reuse-if-matching)
+#   strip   archive components to remove on unpack
+#   host    linux | windows — entry is skipped on any other platform
+#   matches substring the running container must report for `deps.sh verify`
+#
+# Adding a dependency here means adding it to the docs table too; the lock is
+# the list, not a cache of it.
+
+[littlefs]
+kind   = git
+url    = https://github.com/littlefs-project/littlefs.git
+ref    = v2.11.0
+rev    = 16ceb6793449fa159f99aed4a766c2823f59cf3e
+dir    = littlefs
+probe  = lfs.c lfs.h
+sets   = fs
+
+# Upstream SPIFFS lives at pellepl/spiffs (spiffs/esp32-tiny-fs is gone from
+# GitHub) and this is the exact commit Espressif vendors as the
+# components/spiffs/spiffs submodule of IDF v5.5.1, so CI builds the same code
+# the ESP32 port uses through CONFIG_COGITOR_FS_SPIFFS. No ref on purpose:
+# the fetch is by commit.
+[spiffs]
+kind   = git
+url    = https://github.com/pellepl/spiffs.git
+rev    = 0dbb3f71c5f6fae3747a9d935372773762baf852
+dir    = spiffs
+probe  = src/spiffs_nucleus.c
+sets   = fs
+
+[cmsis_core]
+kind   = git
+url    = https://github.com/STMicroelectronics/cmsis_core.git
+ref    = master
+rev    = 1f0cb46299afcb71934d25ce1763915d407c2a5b
+policy = head
+dir    = cmsis_core
+probe  = CMSIS/Core/Include/core_cm7.h
+sets   = stm32 example
+
+[cmsis_device_h7]
+kind   = git
+url    = https://github.com/STMicroelectronics/cmsis_device_h7.git
+ref    = master
+rev    = 693f8f0a37e7396b234e177f7570b818de0f45bd
+policy = head
+dir    = cmsis_device_h7
+probe  = Include/stm32h743xx.h
+sets   = stm32 example
+
+[cmsis_device_f4]
+kind   = git
+url    = https://github.com/STMicroelectronics/cmsis_device_f4.git
+ref    = master
+rev    = 8c79dcf2f1d866d139a5d66240083ae6194b6dd1
+policy = head
+dir    = cmsis_device_f4
+probe  = Include/stm32f407xx.h
+sets   = stm32
+
+[freertos]
+kind   = git
+url    = https://github.com/FreeRTOS/FreeRTOS-Kernel.git
+ref    = V11.1.0
+rev    = dbf70559b27d39c1fdb68dfb9a32140b6a6777a0
+dir    = freertos
+probe  = include/list.h portable/GCC/ARM_CM4F/port.c
+sets   = example
+
+[lwip]
+kind   = git
+url    = https://github.com/lwip-tcpip/lwip.git
+ref    = STABLE-2_2_0_RELEASE
+rev    = 0a0452b2c39bdd91e252aef045c115f88f6ca773
+dir    = lwip
+probe  = src/include/lwip/opt.h contrib/ports/freertos/sys_arch.c
+sets   = example
+
+[mbedtls]
+kind   = git
+url    = https://github.com/Mbed-TLS/mbedtls.git
+ref    = v3.6.8
+rev    = 82e69999f91126589a28b70dd75b69fbcabe2711
+dir    = mbedtls
+probe  = include/mbedtls/ssl.h library/ssl_tls12_client.c
+sets   = example
+
+# The netbridge repository: the ESP32 bridge firmware, the host library and the
+# STM32-side net link. Both halves of CI build against it, and it is mirrored on
+# the self-hosted instance, so the mirror wins there and the SHA is identical.
+[netbridge]
+kind   = git
+url    = https://github.com/darvik80/netbridge.git
+mirror = https://gitea.darvik.synology.me/darvik/cogitor-netbridge.git
+ref    = master
+rev    = d7d70d82e3112a443542eedb654471320aa7a9c6
+policy = head
+dir    = netbridge
+probe  = hosts/stm32/net/net_link.cpp hosts/esp32/netbridge_esp32/CMakeLists.txt
+sets   = example esp32
+
+# Arm GNU toolchain. Pinned to the xPack release the examples were built and
+# verified against, because an unpinned apt compiler means CI tests a different
+# code generator than the one that produced the reported image sizes.
+# `ensure` reuses an installed toolchain only when its version matches.
+[arm-gnu-linux]
+kind    = toolchain
+version = 15.2.1
+url     = https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/download/v15.2.1-1.1/xpack-arm-none-eabi-gcc-15.2.1-1.1-linux-x64.tar.gz
+ref     = v15.2.1-1.1
+sha256  = da6a49ad4003944b823c6c93702a8787c922ab34bd7e918ec0eaf6933a9b1ff6
+dir     = toolchain/arm-gnu
+strip   = 1
+probe   = bin/arm-none-eabi-g++
+host    = linux
+sets    = toolchain stm32 example
+
+[arm-gnu-windows]
+kind    = toolchain
+version = 15.2.1
+url     = https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/download/v15.2.1-1.1/xpack-arm-none-eabi-gcc-15.2.1-1.1-win32-x64.zip
+ref     = v15.2.1-1.1
+sha256  = bae6a3d1667697ce750c3b13d6d26d80973ecedc2cc87bf04869e83447fd93ea
+dir     = toolchain/arm-gnu
+strip   = 1
+probe   = bin/arm-none-eabi-g++
+host    = windows
+sets    = toolchain stm32 example
+
+# The container the ESP32 jobs run in. GitHub keeps `container: image:` in the
+# workflow (it cannot be computed there); these jobs assert the image they got
+# against this entry instead of trusting a second copy of the tag.
+[idf]
+kind    = container
+url     = espressif/idf
+ref     = release-v5.5
+matches = 5.5
+sets    = esp32

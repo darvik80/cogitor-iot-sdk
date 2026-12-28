@@ -65,20 +65,29 @@ MinGW Makefiles, and five source trees that are **not** downloaded automatically
 | `COGITOR_STM32_CMSIS_INCLUDE_DIRS` | directories providing `core_cm7.h` and `stm32h743xx.h` |
 | `COGITOR_NETBRIDGE_DIR` | the netbridge repository (`hosts/stm32/net/net_link.cpp`) |
 
+The block below is the "fetch it yourself" path; the SDK keeps the pins in `deps.lock` and
+the fetcher in `tools/ci/deps.sh` (run from the repository root), which is what CI does:
+
 ```bash
+sh tools/ci/deps.sh ensure example               # FreeRTOS, lwIP, mbedTLS, CMSIS, netbridge
+eval "$(sh tools/ci/deps.sh env arm-gnu-linux)"  # ARM_GNU_TOOLCHAIN_PATH; Windows: arm-gnu-windows
 cmake -S examples/netbridge/stm32 -B build/stm32-netbridge -G Ninja \
-  -DARM_GNU_TOOLCHAIN_PATH=<xpack-arm-none-eabi-gcc> \
-  -DCOGITOR_FREERTOS_DIR=<FreeRTOS-Kernel> \
-  -DCOGITOR_LWIP_DIR=<lwip> \
-  -DCOGITOR_MBEDTLS_DIR=<mbedtls> \
-  -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS="<cmsis>/h7;<cmsis>" \
-  -DCOGITOR_NETBRIDGE_DIR=<netbridge> \
+  -DARM_GNU_TOOLCHAIN_PATH="$ARM_GNU_TOOLCHAIN_PATH" \
+  -DCOGITOR_FREERTOS_DIR="$(sh tools/ci/deps.sh path freertos)" \
+  -DCOGITOR_LWIP_DIR="$(sh tools/ci/deps.sh path lwip)" \
+  -DCOGITOR_MBEDTLS_DIR="$(sh tools/ci/deps.sh path mbedtls)" \
+  -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS="$(sh tools/ci/deps.sh path cmsis_core/CMSIS/Core/Include);$(sh tools/ci/deps.sh path cmsis_device_h7/Include)" \
+  -DCOGITOR_NETBRIDGE_DIR="$(sh tools/ci/deps.sh path netbridge)" \
   -DCOGITOR_EXAMPLE_HOST=iot.example.test \
   -DCOGITOR_EXAMPLE_PRODUCT_ID=Main \
   -DCOGITOR_EXAMPLE_DEVICE_ID=stm32h743 \
   -DCOGITOR_EXAMPLE_CA_FILE=<ca.pem>
 cmake --build build/stm32-netbridge
 ```
+
+Your own trees (working copies, patches, another version) are passed through the same
+variables directly; `DEPS_DIR_<ID>` tells the provisioner to use them as given and never
+rewrite them.
 
 Outputs: `netbridge_stm32.elf`, `.bin`, `.hex`, `netbridge_stm32.map` and the section
 sizes. Current build for reference: 243 KiB flash, 224 KiB AXI SRAM, 65 KiB DTCM (the

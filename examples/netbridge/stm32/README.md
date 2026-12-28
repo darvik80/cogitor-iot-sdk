@@ -51,7 +51,7 @@ CMake-проект — так же, как продуктовая прошивк
 ## Сборка
 
 Требуется arm-none-eabi-gcc (собрано и проверено на GCC 15.2.1), CMake 3.21+, ninja или
-MinGW Makefiles, и пять дерева исходников, которые **не** скачиваются сами собой:
+MinGW Makefiles, и пять деревьев исходников, которые **не** скачиваются сами собой:
 
 | Переменная | Что указывает |
 | --- | --- |
@@ -62,20 +62,28 @@ MinGW Makefiles, и пять дерева исходников, которые *
 | `COGITOR_STM32_CMSIS_INCLUDE_DIRS` | каталоги с `core_cm7.h` и `stm32h743xx.h` |
 | `COGITOR_NETBRIDGE_DIR` | репозиторий netbridge (`hosts/stm32/net/net_link.cpp`) |
 
+Ниже — путь «принести всё самому»; в SDK для этого есть замок `deps.lock` и
+`tools/ci/deps.sh` (в корне репозитория), и ровно так же делает CI:
+
 ```bash
+sh tools/ci/deps.sh ensure example               # FreeRTOS, lwIP, mbedTLS, CMSIS, netbridge
+eval "$(sh tools/ci/deps.sh env arm-gnu-linux)"  # ARM_GNU_TOOLCHAIN_PATH; Windows — arm-gnu-windows
 cmake -S examples/netbridge/stm32 -B build/stm32-netbridge -G Ninja \
-  -DARM_GNU_TOOLCHAIN_PATH=<путь-к-xpack-arm-none-eabi-gcc> \
-  -DCOGITOR_FREERTOS_DIR=<FreeRTOS-Kernel> \
-  -DCOGITOR_LWIP_DIR=<lwip> \
-  -DCOGITOR_MBEDTLS_DIR=<mbedtls> \
-  -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS="<cmsis>/h7;<cmsis>" \
-  -DCOGITOR_NETBRIDGE_DIR=<netbridge> \
+  -DARM_GNU_TOOLCHAIN_PATH="$ARM_GNU_TOOLCHAIN_PATH" \
+  -DCOGITOR_FREERTOS_DIR="$(sh tools/ci/deps.sh path freertos)" \
+  -DCOGITOR_LWIP_DIR="$(sh tools/ci/deps.sh path lwip)" \
+  -DCOGITOR_MBEDTLS_DIR="$(sh tools/ci/deps.sh path mbedtls)" \
+  -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS="$(sh tools/ci/deps.sh path cmsis_core/CMSIS/Core/Include);$(sh tools/ci/deps.sh path cmsis_device_h7/Include)" \
+  -DCOGITOR_NETBRIDGE_DIR="$(sh tools/ci/deps.sh path netbridge)" \
   -DCOGITOR_EXAMPLE_HOST=iot.example.test \
   -DCOGITOR_EXAMPLE_PRODUCT_ID=Main \
   -DCOGITOR_EXAMPLE_DEVICE_ID=stm32h743 \
   -DCOGITOR_EXAMPLE_CA_FILE=<путь-к-ca.pem>
 cmake --build build/stm32-netbridge
 ```
+
+Свои деревья (рабочие копии, патчи, другая версия) передаются теми же переменными напрямую;
+для них `DEPS_DIR_<ID>` указывает провижеру использовать их как есть, не перезаписывая.
 
 Получаются `netbridge_stm32.elf`, `.bin`, `.hex`, `netbridge_stm32.map` и размер секций.
 Ориентир текущей сборки: 243 КиБ flash, 224 КиБ AXI SRAM, 65 КиБ DTCM (пулы `memp` lwIP и

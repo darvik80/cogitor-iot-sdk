@@ -82,7 +82,10 @@ endforeach()
 if(_missing)
     message(FATAL_ERROR
         "Required cache variables are empty: ${_missing}\n"
-        "Configure with -D<VAR>=<path> for each (see the header of this file).")
+        "Configure with -D<VAR>=<path> for each (see the header of this file), or let the "
+        "SDK's provisioner bring the pinned trees:\n"
+        "  sh ${COGITOR_SDK_DIR}/tools/ci/deps.sh ensure example\n"
+        "  -D<VAR>=\"$(sh ${COGITOR_SDK_DIR}/tools/ci/deps.sh path <id>)\"")
 endif()
 
 set(_freertos_port "${COGITOR_FREERTOS_DIR}/portable/GCC/ARM_CM4F")

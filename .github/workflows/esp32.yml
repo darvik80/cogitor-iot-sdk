@@ -10,6 +10,8 @@ on:
       - "examples/**"
       - "cmake/**"
       - "CMakeLists.txt"
+      - "deps.lock"
+      - "tools/ci/**"
       - ".github/workflows/esp32.yml"
   pull_request:
   workflow_dispatch:
@@ -24,9 +26,14 @@ concurrency:
 env:
   # The IDF image is spelled out at each job: GitHub rejects the env context in
   # jobs.<job_id>.container.image, so the pin cannot be lifted into a variable.
+  # Every job therefore asserts the image it got against the lock's [idf] entry
+  # instead of trusting that the string above and the string in deps.lock agree.
   # A workflow failure that never starts a job shows the file name as the run
   # name, which is the only diagnostics this class of error gets.
   ESP_IDF_TARGET: esp32s3
+  # deps.lock mirrors netbridge on the self-hosted instance for the LAN runner; a
+  # GitHub-hosted job has no business reaching it, and the upstream origin is right here.
+  DEPS_SKIP_MIRROR: "1"
 
 defaults:
   run:
@@ -87,6 +94,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Allow git in the mounted workspace
         run: git config --global --add safe.directory '*'
+      - name: Assert the image against the lock
+        run: sh tools/ci/deps.sh verify idf
       - name: Build
         working-directory: examples/cogitor-iot-garland
         run: |
@@ -138,17 +147,18 @@ jobs:
     # workflow-level target does not apply to it.
     env:
       ESP_IDF_TARGET: esp32
-      NETBRIDGE_URL: https://github.com/darvik80/netbridge.git
-      NETBRIDGE_REF: master
     steps:
       - uses: actions/checkout@v4
       - name: Allow git in the mounted workspace
         run: git config --global --add safe.directory '*'
-      # The example builds against the netbridge hosts/esp32 component, which lives
-      # in its own repository; the CMakeLists stops without it. Public repo, so the
-      # job token is not needed and nothing is written into the checkout.
-      - name: Fetch the netbridge repository
-        run: git clone --depth 1 --branch "${NETBRIDGE_REF}" "${NETBRIDGE_URL}" "${GITHUB_WORKSPACE}/netbridge"
+      - name: Assert the image against the lock
+        run: sh tools/ci/deps.sh verify idf
+      # The example builds against the netbridge hosts/esp32 component, which lives in its
+      # own repository; the CMakeLists stops without it. deps.lock holds its origin and
+      # pin, and the tree lands under the ignored deps/ so nothing is written into the
+      # checkout. Public repo, so the job token is not needed.
+      - name: Provision the netbridge repository
+        run: sh tools/ci/deps.sh ensure netbridge
       - name: Build
         working-directory: examples/netbridge/esp32
         run: |
@@ -156,7 +166,7 @@ jobs:
           idf.py -B build -DIDF_TARGET="${ESP_IDF_TARGET}" \
             -DSDKCONFIG="${GITHUB_WORKSPACE}/examples/netbridge/esp32/build/sdkconfig" \
             -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure" \
-            -DCOGITOR_NETBRIDGE_DIR="${GITHUB_WORKSPACE}/netbridge" build
+            -DCOGITOR_NETBRIDGE_DIR="$(sh "${GITHUB_WORKSPACE}/tools/ci/deps.sh" path netbridge)" build
       - name: Assert the example was built for its own chip
         working-directory: examples/netbridge/esp32
         run: grep -q '^CONFIG_IDF_TARGET="esp32"$' build/sdkconfig

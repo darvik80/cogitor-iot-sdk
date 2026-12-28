@@ -15,8 +15,26 @@ concurrency:
 
 env:
   BUILD_TYPE: Debug
+  # deps.lock mirrors netbridge on the self-hosted instance for the LAN runner; a
+  # GitHub-hosted job has no business reaching it, and the upstream origin is right here.
+  DEPS_SKIP_MIRROR: "1"
 
 jobs:
+  # The dependency layer itself, before any job pays for a build to find out: the lock
+  # must describe fetchable pins, and the fetcher must hold up on the cases where a tree
+  # is wrong, not only on the happy path. Both checks are offline — the self-test builds
+  # its own fixtures, so it needs neither the network nor a toolchain.
+  deps:
+    name: dependency lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate deps.lock
+        run: sh tools/ci/deps.sh check
+      - name: Self-test the provisioner
+        run: sh tools/ci/test_deps.sh
+
   # Host (desktop) port: the full deterministic test suite plus the per-header
   # compile checks, over the documented option combinations.
   host:
@@ -95,35 +113,24 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-  # Storage backends are compiled from upstream sources supplied by the caller.
+  # Storage backends are compiled from upstream sources supplied by the caller; deps.lock
+  # carries which commit of each, and tools/ci/deps.sh fetches the fs set.
   filesystems:
     name: host + littlefs/spiffs
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      LITTLEFS_REF: v2.11.0
-      # Upstream SPIFFS lives at pellepl/spiffs (spiffs/spiffs is gone from GitHub)
-      # and is pinned to the exact commit Espressif vendors as the
-      # components/spiffs/spiffs submodule of IDF v5.5.1, so CI builds the same code
-      # the ESP32 port uses by default through CONFIG_COGITOR_FS_SPIFFS.
-      SPIFFS_REV: 0dbb3f71c5f6fae3747a9d935372773762baf852
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch filesystem sources
-        run: |
-          git clone --depth 1 --branch "$LITTLEFS_REF" \
-            https://github.com/littlefs-project/littlefs.git deps/littlefs
-          git init -q deps/spiffs
-          git -C deps/spiffs remote add origin https://github.com/pellepl/spiffs.git
-          git -C deps/spiffs fetch -q --depth 1 origin "$SPIFFS_REV"
-          git -C deps/spiffs checkout -q FETCH_HEAD
-          test -f deps/spiffs/src/spiffs_nucleus.c
+      - name: Provision the filesystem sources
+        run: sh tools/ci/deps.sh ensure fs
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${BUILD_TYPE}
           -DCOGITOR_BUILD_TESTS=ON -DCOGITOR_PORT_HOST=ON
-          -DCOGITOR_FS_LITTLEFS=ON -DCOGITOR_LITTLEFS_DIR=${GITHUB_WORKSPACE}/deps/littlefs
-          -DCOGITOR_FS_SPIFFS=ON -DCOGITOR_SPIFFS_DIR=${GITHUB_WORKSPACE}/deps/spiffs/src
+          -DCOGITOR_FS_LITTLEFS=ON
+          -DCOGITOR_LITTLEFS_DIR="$(sh tools/ci/deps.sh path littlefs)"
+          -DCOGITOR_FS_SPIFFS=ON
+          -DCOGITOR_SPIFFS_DIR="$(sh tools/ci/deps.sh path spiffs/src)"
       - name: Build
         run: cmake --build build --parallel 4
       - name: Test
@@ -142,35 +149,26 @@ jobs:
         psram: [off, on]
     steps:
       - uses: actions/checkout@v4
-      - name: Install the Arm toolchain
+      # The compiler comes from deps.lock rather than from apt: the image sizes and the
+      # warnings this project documents belong to one code generator, and an unpinned
+      # gcc-arm-none-eabi silently changes it whenever the runner image is rebuilt.
+      - name: Provision the toolchain and CMSIS headers
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-arm-none-eabi libnewlib-arm-none-eabi \
-            libstdc++-arm-none-eabi-newlib ninja-build
-      - name: Fetch CMSIS headers
-        env:
-          CMSIS_CORE_REF: master
-          CMSIS_DEVICE_REF: master
-        run: |
-          device=cmsis_device_h7
-          [ "${{ matrix.mcu }}" = "F407" ] && device=cmsis_device_f4
-          git clone --depth 1 --branch "$CMSIS_CORE_REF" \
-            https://github.com/STMicroelectronics/cmsis_core.git deps/cmsis_core
-          git clone --depth 1 --branch "$CMSIS_DEVICE_REF" \
-            "https://github.com/STMicroelectronics/${device}.git" "deps/${device}"
+          sh tools/ci/deps.sh ensure stm32
+          sh tools/ci/deps.sh env arm-gnu-linux | sed 's/^export //' >> "$GITHUB_ENV"
       - name: Configure
         env:
           PSRAM_ARGS: ${{ matrix.psram == 'on' && '-DCOGITOR_PREFER_PSRAM=ON -DCOGITOR_STM32_PSRAM_BSS=ON' || '' }}
-          # The list separator is a shell metacharacter, so it travels as an
-          # environment value and is quoted at use.
-          CMSIS_ARGS: -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS=${{ github.workspace }}/deps/cmsis_core/CMSIS/Core/Include;${{ github.workspace }}/deps/cmsis_device_${{ matrix.mcu == 'H743' && 'h7' || 'f4' }}/Include
         run: |
+          device=cmsis_device_f4
+          [ "${{ matrix.mcu }}" = "H743" ] && device=cmsis_device_h7 || :
+          # The list separator is a shell metacharacter, so the whole define is quoted.
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
             -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/ports/stm32/cmake/arm-none-eabi.cmake" \
             -DCOGITOR_BUILD_TESTS=OFF -DCOGITOR_PORT_HOST=OFF -DCOGITOR_PORT_STM32=ON \
             -DCOGITOR_STM32_MCU="${{ matrix.mcu }}" \
-            "${CMSIS_ARGS}" ${PSRAM_ARGS}
+            "-DCOGITOR_STM32_CMSIS_INCLUDE_DIRS=$(sh tools/ci/deps.sh path cmsis_core/CMSIS/Core/Include);$(sh tools/ci/deps.sh path "$device/Include")" \
+            ${PSRAM_ARGS}
       - name: Build
         run: cmake --build build --parallel 4
 
@@ -186,39 +184,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # Cross-built and verified locally against these trees with Arm GNU 15.2.1.
-      FREE_RTOS_REF: V11.1.0
-      LWIP_REF: STABLE-2_2_0_RELEASE
-      MBEDTLS_REF: v3.6.8
-      CMSIS_CORE_REF: master
-      CMSIS_DEVICE_REF: master
-      NETBRIDGE_URL: https://github.com/darvik80/netbridge.git
-      NETBRIDGE_REF: master
       # DeviceSecrets/FlashConfig live in the first 128 KiB sector above this
       # address; the linker script caps FLASH at it, and this job re-checks that.
       PROVISIONING_SECTOR: 0x081E0000
     steps:
       - uses: actions/checkout@v4
-      - name: Install the Arm toolchain
+      - name: Provision the vendor trees
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-arm-none-eabi libnewlib-arm-none-eabi \
-            libstdc++-arm-none-eabi-newlib ninja-build
-      - name: Fetch the vendor trees
-        run: |
-          git clone --depth 1 --branch "$FREE_RTOS_REF" \
-            https://github.com/FreeRTOS/FreeRTOS-Kernel.git deps/freertos
-          git clone --depth 1 --branch "$LWIP_REF" \
-            https://github.com/lwip-tcpip/lwip.git deps/lwip
-          git clone --depth 1 --branch "$MBEDTLS_REF" \
-            https://github.com/Mbed-TLS/mbedtls.git deps/mbedtls
-          git clone --depth 1 --branch "$CMSIS_CORE_REF" \
-            https://github.com/STMicroelectronics/cmsis_core.git deps/cmsis_core
-          git clone --depth 1 --branch "$CMSIS_DEVICE_REF" \
-            https://github.com/STMicroelectronics/cmsis_device_h7.git deps/cmsis_device_h7
-          git clone --depth 1 --branch "$NETBRIDGE_REF" \
-            "$NETBRIDGE_URL" netbridge
+          sh tools/ci/deps.sh ensure example
+          sh tools/ci/deps.sh env arm-gnu-linux | sed 's/^export //' >> "$GITHUB_ENV"
       # No token, no Wi-Fi credentials and no real CA: the build is the subject, and
       # the example configures without them (the node then logs that the platform is
       # not provisioned rather than connecting, which is the CI image's intent).
@@ -240,21 +214,17 @@ jobs:
             -pkeyopt ec_param_enc:named_curve -keyout /tmp/ci-ca.key \
             -out ci-ca.pem -days 3 -nodes -config ca.cnf
       - name: Configure
-        env:
-          # The list separator is a shell metacharacter, so it travels as an
-          # environment value and is quoted at use.
-          CMSIS_ARGS: -DCOGITOR_STM32_CMSIS_INCLUDE_DIRS=${{ github.workspace }}/deps/cmsis_core/CMSIS/Core/Include;${{ github.workspace }}/deps/cmsis_device_h7/Include
-        run: >
-          cmake -S examples/netbridge/stm32 -B build-example -G Ninja
-          "${CMSIS_ARGS}"
-          -DCOGITOR_FREERTOS_DIR=${{ github.workspace }}/deps/freertos
-          -DCOGITOR_LWIP_DIR=${{ github.workspace }}/deps/lwip
-          -DCOGITOR_MBEDTLS_DIR=${{ github.workspace }}/deps/mbedtls
-          -DCOGITOR_NETBRIDGE_DIR=${{ github.workspace }}/netbridge
-          -DCOGITOR_EXAMPLE_HOST=iot.example.test
-          -DCOGITOR_EXAMPLE_PRODUCT_ID=Main
-          -DCOGITOR_EXAMPLE_DEVICE_ID=ci
-          -DCOGITOR_EXAMPLE_CA_FILE=${{ github.workspace }}/ci-ca.pem
+        run: |
+          cmake -S examples/netbridge/stm32 -B build-example -G Ninja \
+            "-DCOGITOR_STM32_CMSIS_INCLUDE_DIRS=$(sh tools/ci/deps.sh path cmsis_core/CMSIS/Core/Include);$(sh tools/ci/deps.sh path cmsis_device_h7/Include)" \
+            "-DCOGITOR_FREERTOS_DIR=$(sh tools/ci/deps.sh path freertos)" \
+            "-DCOGITOR_LWIP_DIR=$(sh tools/ci/deps.sh path lwip)" \
+            "-DCOGITOR_MBEDTLS_DIR=$(sh tools/ci/deps.sh path mbedtls)" \
+            "-DCOGITOR_NETBRIDGE_DIR=$(sh tools/ci/deps.sh path netbridge)" \
+            -DCOGITOR_EXAMPLE_HOST=iot.example.test \
+            -DCOGITOR_EXAMPLE_PRODUCT_ID=Main \
+            -DCOGITOR_EXAMPLE_DEVICE_ID=ci \
+            -DCOGITOR_EXAMPLE_CA_FILE="${GITHUB_WORKSPACE}/ci-ca.pem"
       - name: Build
         run: cmake --build build-example --parallel 4
       - name: Assert the flash images
