@@ -37,7 +37,7 @@ flowchart LR
 - **LED garland extra.** `hal::LedStrip` abstracts addressable WS2812 strips (RMT TX on ESP32), `garland::LedStripService` manages several strips over RPC (`led_attach`, `led_detach`, `led_list`, `set_led`), and `garland::GarlandService` keeps its JSON configuration in `hal::Storage`, schedules frames on the `Loop`, supports 19 effects, silence/activity windows, automatic switching and the RPCs `garland.get`/`garland.set`. The extra is enabled with `COGITOR_EXTRA_GARLAND` (also enabled in `examples/cogitor-iot-garland`).
 - **Platform extensions (applets).** `extensions::ExtensionService` publishes the device application list in the attributes (`features: ["extensions","rpc"]`, `transport`, `apps`) and serves the `extension` RPC (`list`, `info`, `config-get`, `config-set`, `start`, `stop`, `restart`, `transport.set`, `status`). A manifest describes the configuration fields for the platform UI, and `set_config` persists changes into `hal::Storage`. Desired attributes keyed by extension name go through the same path as `config-set`, and the result is reported back (`on_attribute_update` is wired to `Session`). The extra is enabled with `COGITOR_EXTRA_EXTENSIONS`.
 - **SPI display extra.** `display::Lcd` is an RGB565 panel driver for GC9A01 and ST7789 over `hal::Spi`/`hal::Gpio`: controller initialization, windowing and clipping, fills, bitmaps, pixels, 8×8 font text, batched transfer through a fixed buffer, RGB565 and Bayer dithering. `display::esp32::Esp32Lcd` is an ESP32 board wrapper that takes pins and controller from Kconfig/menuconfig. The extra is enabled with `COGITOR_EXTRA_DISPLAY`.
-- **Native build configuration.** For ESP-IDF the SDK ships a set of self-contained `ports/esp32/components/cogitor-*` components; a new ESP-IDF project pulls them through the component manager (`git:` + `path:` in `idf_component.yml`) or points `EXTRA_COMPONENT_DIRS` at a local checkout, declares the `cogitor-*` components it needs in dependencies/`REQUIRES`, and configures options with the standard `idf.py menuconfig` (the `Cogitor IoT SDK` menu from `Kconfig.projbuild`). For host/Linux/STM32 the same `COGITOR_*` set is used as ordinary CMake options: interactively via `ccmake`/`cmake-gui`, or through `CMakePresets.json` presets. No Python wrapper is needed.
+- **Native build configuration.** For ESP-IDF the SDK ships a set of self-contained `components/cogitor-*` components; a new ESP-IDF project pulls them through the component manager (`git:` + `path:` in `idf_component.yml`) or points `EXTRA_COMPONENT_DIRS` at a local checkout, declares the `cogitor-*` components it needs in dependencies/`REQUIRES`, and configures options with the standard `idf.py menuconfig` (the `Cogitor IoT SDK` menu from `Kconfig.projbuild`). For host/Linux/STM32 the same `COGITOR_*` set is used as ordinary CMake options: interactively via `ccmake`/`cmake-gui`, or through `CMakePresets.json` presets. No Python wrapper is needed.
 - **Flashing ESP32 with Secure Boot / Flash Encryption.** For an ESP32 board already moved to Secure Boot v2 + Flash Encryption there is an optional `sdkconfig.defaults.secure` profile with a matching `partitions_secure.csv` partition table, plus the portable `tools/cogitor_flash_secure.py`: key-to-digest verification, RSA-PSS signing, signature verification and writing the application into the OTA partition with `--no-stub --encrypt`. Regular boards keep building and flashing with plain `idf.py flash`.
 - **Ports and integrations.** A deterministic host port for tests, a Linux port, STM32 (CMSIS, FreeRTOS, lwIP), an ESP-IDF component, and netbridge for the STM32/ESP32 network link.
 
@@ -117,17 +117,17 @@ ccmake -S . -B build/host
 
 ### ESP-IDF: the `cogitor-*` components
 
-The SDK ships as a set of self-contained ESP-IDF components in `ports/esp32/components/`: `cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`. Every component carries its own `src/`, required `include/`, `CMakeLists.txt` and `idf_component.yml`, so a project can pull them through the standard component manager as `git:` + `path:` entries in its `idf_component.yml`. A new project is created as usual (`idf.py create-project ...`), and its `main/idf_component.yml` lists the required components (transitive dependencies are resolved automatically):
+The SDK ships as a set of self-contained ESP-IDF components in `components/`: `cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`. Every component carries its own `src/`, required `include/`, `CMakeLists.txt` and `idf_component.yml`, so a project can pull them through the standard component manager as `git:` + `path:` entries in its `idf_component.yml`. A new project is created as usual (`idf.py create-project ...`), and its `main/idf_component.yml` lists the required components (transitive dependencies are resolved automatically):
 
 ```yaml
 dependencies:
   cogitor-core:
     git: https://github.com/darvik80/cogitor-iot-sdk.git
-    path: ports/esp32/components/cogitor-core
+    path: components/cogitor-core
     version: master
   cogitor-iot:
     git: https://github.com/darvik80/cogitor-iot-sdk.git
-    path: ports/esp32/components/cogitor-iot
+    path: components/cogitor-iot
     version: master
   # ... other required components: cogitor-esp32, cogitor-app, etc.
 ```
@@ -136,7 +136,7 @@ For local work against an SDK checkout the same project can be built without fet
 
 ```cmake
 set(COGITOR_SDK_DIR "<path-to-cogitor-iot-sdk>" CACHE PATH "Cogitor IoT SDK root")
-set(EXTRA_COMPONENT_DIRS "${COGITOR_SDK_DIR}/ports/esp32/components")
+set(EXTRA_COMPONENT_DIRS "${COGITOR_SDK_DIR}/components")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(my_device)
 ```
@@ -251,23 +251,23 @@ ctest --test-dir build --output-on-failure
 
 | Path | Purpose |
 | --- | --- |
-| `ports/esp32/components/cogitor-core/include/cogitor/core/` | `Loop`, `Result`, JSON, SHA-256, `StateMachine`, `function_ref`, fixed containers |
-| `ports/esp32/components/cogitor-core/include/cogitor/hal/` | Platform contracts: streams, datagrams, TLS/DTLS, storage, `BlockDevice`, GPIO/UART/SPI/I2C/PWM/Encoder/SDIO, system functions, memory placement (`mem.hpp`, `mem_arena.hpp`) |
-| `ports/esp32/components/cogitor-core/include/cogitor/fs/` | `FileSystem` contract, `LittleFsVolume`, `SpiffsVolume`, `SdCardBlockDevice` |
-| `ports/esp32/components/cogitor-core/include/cogitor/proto/` | MQTT 5 and CoAP: types, codecs, clients |
-| `ports/esp32/components/cogitor-core/include/cogitor/iot/` | Channels, `Transport`, `Session`, `MqttTransport`, `CoapTransport` |
-| `ports/esp32/components/cogitor-core/include/cogitor/http/` | Optional extra: `Headers`, `Request`/`Response`, `BodyReader`, `Client`, `Server` |
-| `ports/esp32/components/cogitor-core/include/cogitor/ota/` | Optional extra: `Manifest`/`Url`, `Downloader`/`HttpDownloader`, `FirmwareTarget`/`BlockDeviceTarget`, `Updater` |
-| `ports/esp32/components/cogitor-core/include/cogitor/ws/` | Optional extra: handshake, `Connection`, `WebSocketClient`, `WebSocketServer`, RFC 6455 types |
-| `ports/esp32/components/cogitor-core/include/cogitor/sse/` | Optional extra: `Parser`, `Writer`, `Client`, `EventView` for `text/event-stream` |
-| `ports/esp32/components/cogitor-core/include/cogitor/extensions/` | Optional extra: `ExtensionService` — extension registry, manifests, persisted configuration and the `extension` RPC |
-| `ports/esp32/components/cogitor-core/include/cogitor/garland/` | Optional extra: `effects`, `config`, `LedStripService`, `GarlandService` and the garland JSON configuration |
-| `ports/esp32/components/cogitor-core/include/cogitor/display/` | Optional extra: RGB565 types and dithering, 8×8 font, `Lcd` driver for GC9A01/ST7789 |
-| `ports/esp32/components/cogitor-core/include/cogitor/motor/` | `Motor` interface, PID, `VelocityRamp`, motor drivers |
-| `ports/esp32/components/cogitor-core/include/cogitor/app/` | `Service`, `IotService`, `MetricsService`, `MotorService`, `OtaService` |
-| `ports/esp32/components/cogitor-core/include/cogitor/adapters/` | Optional AliCloud Alink and ThingsBoard adapters |
-| `src/adapters/` | Optional AliCloud Alink and ThingsBoard adapters; the rest of the code lives in self-contained ESP-IDF components under `ports/esp32/components/cogitor-*/{include,src}`, which the host/STM32 build also compiles from the root `CMakeLists.txt` |
-| `ports/` | The `host`, `linux`, `stm32`, `esp32` ports (including `MemoryBlockDevice`, `FlashBlockDevice`, `EspOtaTarget`, RMT WS2812, `Esp32Lcd` and the Wi-Fi STA `WifiSta`); the `cogitor-*` ESP-IDF components live in `ports/esp32/components/` together with `Kconfig.projbuild` for `idf.py menuconfig` |
+| `components/cogitor-core/include/cogitor/core/` | `Loop`, `Result`, JSON, SHA-256, `StateMachine`, `function_ref`, fixed containers |
+| `components/cogitor-core/include/cogitor/hal/` | Platform contracts: streams, datagrams, TLS/DTLS, storage, `BlockDevice`, GPIO/UART/SPI/I2C/PWM/Encoder/SDIO, system functions, memory placement (`mem.hpp`, `mem_arena.hpp`) |
+| `components/cogitor-core/include/cogitor/fs/` | `FileSystem` contract, `LittleFsVolume`, `SpiffsVolume`, `SdCardBlockDevice` |
+| `components/cogitor-core/include/cogitor/proto/` | MQTT 5 and CoAP: types, codecs, clients |
+| `components/cogitor-core/include/cogitor/iot/` | Channels, `Transport`, `Session`, `MqttTransport`, `CoapTransport` |
+| `components/cogitor-core/include/cogitor/http/` | Optional extra: `Headers`, `Request`/`Response`, `BodyReader`, `Client`, `Server` |
+| `components/cogitor-core/include/cogitor/ota/` | Optional extra: `Manifest`/`Url`, `Downloader`/`HttpDownloader`, `FirmwareTarget`/`BlockDeviceTarget`, `Updater` |
+| `components/cogitor-core/include/cogitor/ws/` | Optional extra: handshake, `Connection`, `WebSocketClient`, `WebSocketServer`, RFC 6455 types |
+| `components/cogitor-core/include/cogitor/sse/` | Optional extra: `Parser`, `Writer`, `Client`, `EventView` for `text/event-stream` |
+| `components/cogitor-core/include/cogitor/extensions/` | Optional extra: `ExtensionService` — extension registry, manifests, persisted configuration and the `extension` RPC |
+| `components/cogitor-core/include/cogitor/garland/` | Optional extra: `effects`, `config`, `LedStripService`, `GarlandService` and the garland JSON configuration |
+| `components/cogitor-core/include/cogitor/display/` | Optional extra: RGB565 types and dithering, 8×8 font, `Lcd` driver for GC9A01/ST7789 |
+| `components/cogitor-core/include/cogitor/motor/` | `Motor` interface, PID, `VelocityRamp`, motor drivers |
+| `components/cogitor-core/include/cogitor/app/` | `Service`, `IotService`, `MetricsService`, `MotorService`, `OtaService` |
+| `components/cogitor-core/include/cogitor/adapters/` | Optional AliCloud Alink and ThingsBoard adapters |
+| `src/adapters/` | Optional AliCloud Alink and ThingsBoard adapters; the rest of the code lives in self-contained ESP-IDF components under `components/cogitor-*/{include,src}`, which the host/STM32 build also compiles from the root `CMakeLists.txt` |
+| `ports/` | The `host`, `linux`, `stm32` ports and the shared `common/`; the ESP32 port lives in `components/cogitor-esp32` (`NvsStorage`, `FlashBlockDevice`, `EspOtaTarget`, RMT WS2812, `Esp32Lcd`, `WifiSta`) alongside the other `cogitor-*` components and `Kconfig.projbuild` for `idf.py menuconfig` |
 | `tools/` | `cogitor_flash_secure.py` — signing and encrypted app flashing for ESP32 boards with Secure Boot v2 + Flash Encryption; `tools/ci/` — `deps.sh` (the lock's provisioner), `test_deps.sh` (its self-test) and `idf-docker.sh` (ESP-IDF as a sibling container on the Gitea runner) |
 | `integrations/netbridge/` | netbridge integration for STM32 (CMake target) and ESP32 (ESP-IDF component) |
 | `examples/cogitor-iot-garland/` | ESP-IDF example: MQTT/TLS to the IoT platform, the `iot`/`led`/`garland` extensions, blinking GPIO16/GPIO17 strips, configuration from the platform |

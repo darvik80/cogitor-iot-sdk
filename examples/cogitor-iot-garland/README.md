@@ -4,7 +4,7 @@
 
 ## Структура
 
-- `CMakeLists.txt` — обычный ESP-IDF-проект; SDK подключается как каталог компонентов `../../ports/esp32/components` (`cogitor-*`).
+- `CMakeLists.txt` — обычный ESP-IDF-проект; SDK подключается как каталог компонентов `../../components` (`cogitor-*`).
 - `main/CMakeLists.txt` — приложение зависит от `cogitor-core`, `cogitor-iot`, `cogitor-app`, `cogitor-garland`, `cogitor-extensions`, `cogitor-esp32`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`.
 - `main/Kconfig.projbuild` — меню `Cogitor IoT garland example`: Wi-Fi, адрес MQTT-брокера и учётные данные устройства.
 - `main/certs/cogitor_ca.pem` — публичный корневой сертификат платформы, встраивается в прошивку.

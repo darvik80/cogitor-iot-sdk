@@ -200,12 +200,12 @@ endfunction()
 
 # ---- core ---------------------------------------------------------------
 add_library(cogitor_core STATIC
-    ports/esp32/components/cogitor-core/src/loop.cpp
-    ports/esp32/components/cogitor-core/src/json.cpp
-    ports/esp32/components/cogitor-core/src/sha256.cpp)
+    components/cogitor-core/src/loop.cpp
+    components/cogitor-core/src/json.cpp
+    components/cogitor-core/src/sha256.cpp)
 add_library(cogitor::core ALIAS cogitor_core)
 target_include_directories(cogitor_core PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/ports/esp32/components/cogitor-core/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/components/cogitor-core/include>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>)
 target_compile_options(cogitor_core PRIVATE ${COGITOR_EMBEDDED_FLAGS})
 cogitor_configure_target(cogitor_core)
@@ -213,39 +213,39 @@ cogitor_configure_target(cogitor_core)
 # ---- contract-only layers (implementations land incrementally) ----------
 add_library(cogitor_hal INTERFACE)
 add_library(cogitor::hal ALIAS cogitor_hal)
-target_include_directories(cogitor_hal INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/ports/esp32/components/cogitor-core/include")
+target_include_directories(cogitor_hal INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/components/cogitor-core/include")
 target_link_libraries(cogitor_hal INTERFACE cogitor::core)
 
 add_library(cogitor_mqtt STATIC
-    ports/esp32/components/cogitor-mqtt/src/client.cpp)
+    components/cogitor-mqtt/src/client.cpp)
 add_library(cogitor::mqtt ALIAS cogitor_mqtt)
 target_link_libraries(cogitor_mqtt PUBLIC cogitor::hal)
 target_compile_options(cogitor_mqtt PRIVATE ${COGITOR_EMBEDDED_FLAGS})
 cogitor_configure_target(cogitor_mqtt)
 
 add_library(cogitor_coap STATIC
-    ports/esp32/components/cogitor-coap/src/codec.cpp
-    ports/esp32/components/cogitor-coap/src/client.cpp)
+    components/cogitor-coap/src/codec.cpp
+    components/cogitor-coap/src/client.cpp)
 add_library(cogitor::coap ALIAS cogitor_coap)
 target_link_libraries(cogitor_coap PUBLIC cogitor::hal)
 target_compile_options(cogitor_coap PRIVATE ${COGITOR_EMBEDDED_FLAGS})
 cogitor_configure_target(cogitor_coap)
 
 add_library(cogitor_iot STATIC
-    ports/esp32/components/cogitor-iot/src/coap_transport.cpp
-    ports/esp32/components/cogitor-iot/src/mqtt_transport.cpp
-    ports/esp32/components/cogitor-iot/src/session.cpp)
+    components/cogitor-iot/src/coap_transport.cpp
+    components/cogitor-iot/src/mqtt_transport.cpp
+    components/cogitor-iot/src/session.cpp)
 add_library(cogitor::iot ALIAS cogitor_iot)
 target_link_libraries(cogitor_iot PUBLIC cogitor::hal cogitor::mqtt cogitor::coap)
 target_compile_options(cogitor_iot PRIVATE ${COGITOR_EMBEDDED_FLAGS})
 cogitor_configure_target(cogitor_iot)
 
 add_library(cogitor_motor STATIC
-    ports/esp32/components/cogitor-motor/src/pid.cpp
-    ports/esp32/components/cogitor-motor/src/velocity_ramp.cpp
-    ports/esp32/components/cogitor-motor/src/dc_motor.cpp
-    ports/esp32/components/cogitor-motor/src/stepper_motor.cpp
-    ports/esp32/components/cogitor-motor/src/servo_motor.cpp)
+    components/cogitor-motor/src/pid.cpp
+    components/cogitor-motor/src/velocity_ramp.cpp
+    components/cogitor-motor/src/dc_motor.cpp
+    components/cogitor-motor/src/stepper_motor.cpp
+    components/cogitor-motor/src/servo_motor.cpp)
 add_library(cogitor::motor ALIAS cogitor_motor)
 target_link_libraries(cogitor_motor PUBLIC cogitor::hal)
 target_compile_options(cogitor_motor PRIVATE ${COGITOR_EMBEDDED_FLAGS})
@@ -273,11 +273,11 @@ endif()
 # ---- optional extras (outside the core SDK) ------------------------------
 if(COGITOR_EXTRA_HTTP)
     add_library(cogitor_http STATIC
-        ports/esp32/components/cogitor-http/src/headers.cpp
-        ports/esp32/components/cogitor-http/src/connection.cpp
-        ports/esp32/components/cogitor-http/src/message.cpp
-        ports/esp32/components/cogitor-http/src/client.cpp
-        ports/esp32/components/cogitor-http/src/server.cpp)
+        components/cogitor-http/src/headers.cpp
+        components/cogitor-http/src/connection.cpp
+        components/cogitor-http/src/message.cpp
+        components/cogitor-http/src/client.cpp
+        components/cogitor-http/src/server.cpp)
     add_library(cogitor::http ALIAS cogitor_http)
     target_link_libraries(cogitor_http PUBLIC cogitor::hal)
     target_compile_options(cogitor_http PRIVATE ${COGITOR_EMBEDDED_FLAGS})
@@ -286,11 +286,11 @@ endif()
 
 # OTA is part of the baseline: only the HTTP downloader follows the HTTP extra.
 set(_cogitor_ota_srcs
-    ports/esp32/components/cogitor-ota/src/manifest.cpp
-    ports/esp32/components/cogitor-ota/src/target.cpp
-    ports/esp32/components/cogitor-ota/src/updater.cpp)
+    components/cogitor-ota/src/manifest.cpp
+    components/cogitor-ota/src/target.cpp
+    components/cogitor-ota/src/updater.cpp)
 if(COGITOR_EXTRA_HTTP)
-    list(APPEND _cogitor_ota_srcs ports/esp32/components/cogitor-ota/src/http_downloader.cpp)
+    list(APPEND _cogitor_ota_srcs components/cogitor-ota/src/http_downloader.cpp)
 endif()
 add_library(cogitor_ota STATIC ${_cogitor_ota_srcs})
 add_library(cogitor::ota ALIAS cogitor_ota)
@@ -307,17 +307,17 @@ if(COGITOR_EXTRA_WS)
         message(FATAL_ERROR "COGITOR_EXTRA_WS requires COGITOR_EXTRA_HTTP=ON")
     endif()
     add_library(cogitor_ws STATIC
-        ports/esp32/components/cogitor-ws/src/ws/base64.cpp
-        ports/esp32/components/cogitor-ws/src/ws/sha1.cpp
-        ports/esp32/components/cogitor-ws/src/ws/utf8.cpp
-        ports/esp32/components/cogitor-ws/src/ws/authority.cpp
-        ports/esp32/components/cogitor-ws/src/ws/handshake.cpp
-        ports/esp32/components/cogitor-ws/src/ws/connection.cpp
-        ports/esp32/components/cogitor-ws/src/ws/client.cpp
-        ports/esp32/components/cogitor-ws/src/ws/server.cpp
-        ports/esp32/components/cogitor-ws/src/sse/parser.cpp
-        ports/esp32/components/cogitor-ws/src/sse/writer.cpp
-        ports/esp32/components/cogitor-ws/src/sse/client.cpp)
+        components/cogitor-ws/src/ws/base64.cpp
+        components/cogitor-ws/src/ws/sha1.cpp
+        components/cogitor-ws/src/ws/utf8.cpp
+        components/cogitor-ws/src/ws/authority.cpp
+        components/cogitor-ws/src/ws/handshake.cpp
+        components/cogitor-ws/src/ws/connection.cpp
+        components/cogitor-ws/src/ws/client.cpp
+        components/cogitor-ws/src/ws/server.cpp
+        components/cogitor-ws/src/sse/parser.cpp
+        components/cogitor-ws/src/sse/writer.cpp
+        components/cogitor-ws/src/sse/client.cpp)
     add_library(cogitor::ws ALIAS cogitor_ws)
     target_link_libraries(cogitor_ws PUBLIC cogitor::http)
     target_compile_options(cogitor_ws PRIVATE ${COGITOR_EMBEDDED_FLAGS})
@@ -326,10 +326,10 @@ endif()
 
 if(COGITOR_EXTRA_GARLAND)
     add_library(cogitor_garland STATIC
-        ports/esp32/components/cogitor-garland/src/effects.cpp
-        ports/esp32/components/cogitor-garland/src/config_json.cpp
-        ports/esp32/components/cogitor-garland/src/led_strip_service.cpp
-        ports/esp32/components/cogitor-garland/src/garland_service.cpp)
+        components/cogitor-garland/src/effects.cpp
+        components/cogitor-garland/src/config_json.cpp
+        components/cogitor-garland/src/led_strip_service.cpp
+        components/cogitor-garland/src/garland_service.cpp)
     add_library(cogitor::garland ALIAS cogitor_garland)
     target_link_libraries(cogitor_garland PUBLIC cogitor::iot)
     target_compile_options(cogitor_garland PRIVATE ${COGITOR_EMBEDDED_FLAGS})
@@ -338,7 +338,7 @@ endif()
 
 if(COGITOR_EXTRA_EXTENSIONS)
     add_library(cogitor_extensions STATIC
-        ports/esp32/components/cogitor-extensions/src/extension_service.cpp)
+        components/cogitor-extensions/src/extension_service.cpp)
     add_library(cogitor::extensions ALIAS cogitor_extensions)
     target_link_libraries(cogitor_extensions PUBLIC cogitor::iot)
     target_compile_options(cogitor_extensions PRIVATE ${COGITOR_EMBEDDED_FLAGS})
@@ -347,8 +347,8 @@ endif()
 
 if(COGITOR_EXTRA_DISPLAY)
     add_library(cogitor_display STATIC
-        ports/esp32/components/cogitor-display/src/lcd.cpp
-        ports/esp32/components/cogitor-display/src/font8x8.cpp)
+        components/cogitor-display/src/lcd.cpp
+        components/cogitor-display/src/font8x8.cpp)
     add_library(cogitor::display ALIAS cogitor_display)
     target_link_libraries(cogitor_display PUBLIC cogitor::hal)
     target_compile_options(cogitor_display PRIVATE ${COGITOR_EMBEDDED_FLAGS})
@@ -356,10 +356,10 @@ if(COGITOR_EXTRA_DISPLAY)
 endif()
 
 add_library(cogitor_app STATIC
-    ports/esp32/components/cogitor-app/src/iot_service.cpp
-    ports/esp32/components/cogitor-app/src/metrics_service.cpp
-    ports/esp32/components/cogitor-app/src/motor_service.cpp
-    ports/esp32/components/cogitor-app/src/ota_service.cpp)
+    components/cogitor-app/src/iot_service.cpp
+    components/cogitor-app/src/metrics_service.cpp
+    components/cogitor-app/src/motor_service.cpp
+    components/cogitor-app/src/ota_service.cpp)
 add_library(cogitor::app ALIAS cogitor_app)
 target_link_libraries(cogitor_app PUBLIC cogitor::iot cogitor::motor cogitor::ota)
 target_compile_options(cogitor_app PRIVATE ${COGITOR_EMBEDDED_FLAGS})
@@ -367,7 +367,7 @@ cogitor_configure_target(cogitor_app)
 
 # ---- filesystem and storage ------------------------------------------------
 add_library(cogitor_fs STATIC
-    ports/esp32/components/cogitor-fs/src/sd_card.cpp)
+    components/cogitor-fs/src/sd_card.cpp)
 add_library(cogitor::fs ALIAS cogitor_fs)
 target_link_libraries(cogitor_fs PUBLIC cogitor::hal)
 target_compile_options(cogitor_fs PRIVATE ${COGITOR_EMBEDDED_FLAGS})
@@ -386,7 +386,7 @@ if(COGITOR_FS_LITTLEFS)
     set_target_properties(cogitor_littlefs PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
     target_link_libraries(cogitor_fs PUBLIC cogitor_littlefs)
     target_compile_definitions(cogitor_fs PUBLIC COGITOR_FS_HAVE_LITTLEFS=1)
-    target_sources(cogitor_fs PRIVATE ports/esp32/components/cogitor-fs/src/littlefs_volume.cpp)
+    target_sources(cogitor_fs PRIVATE components/cogitor-fs/src/littlefs_volume.cpp)
 endif()
 
 if(COGITOR_FS_SPIFFS)
@@ -400,12 +400,12 @@ if(COGITOR_FS_SPIFFS)
         "${COGITOR_SPIFFS_DIR}/spiffs_hydrogen.c"
         "${COGITOR_SPIFFS_DIR}/spiffs_nucleus.c")
     target_include_directories(cogitor_spiffs PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/ports/esp32/components/cogitor-fs/src/spiffs_config"
+        "${CMAKE_CURRENT_SOURCE_DIR}/components/cogitor-fs/src/spiffs_config"
         "${COGITOR_SPIFFS_DIR}")
     set_target_properties(cogitor_spiffs PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
     target_link_libraries(cogitor_fs PUBLIC cogitor_spiffs)
     target_compile_definitions(cogitor_fs PUBLIC COGITOR_FS_HAVE_SPIFFS=1)
-    target_sources(cogitor_fs PRIVATE ports/esp32/components/cogitor-fs/src/spiffs_volume.cpp)
+    target_sources(cogitor_fs PRIVATE components/cogitor-fs/src/spiffs_volume.cpp)
 endif()
 
 # ---- ports --------------------------------------------------------------

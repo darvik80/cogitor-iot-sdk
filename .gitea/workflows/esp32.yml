@@ -19,6 +19,7 @@ on:
     paths:
       - "src/**"
       - "ports/**"
+      - "components/**"
       - "examples/**"
       - "cmake/**"
       - "deps.lock"

@@ -27,7 +27,7 @@ if(COGITOR_ENABLE_DTLS)
         message(FATAL_ERROR "COGITOR_MBEDTLS_INCLUDE_DIRS is required with COGITOR_ENABLE_DTLS=ON")
     endif()
     target_sources(cogitor_port_linux PRIVATE
-        ${CMAKE_SOURCE_DIR}/ports/esp32/components/cogitor-esp32/src/mbedtls_dtls.cpp)
+        ${CMAKE_SOURCE_DIR}/components/cogitor-esp32/src/mbedtls_dtls.cpp)
     target_include_directories(cogitor_port_linux SYSTEM PRIVATE ${COGITOR_MBEDTLS_INCLUDE_DIRS})
     if(COGITOR_MBEDTLS_LIBRARIES)
         target_link_libraries(cogitor_port_linux PUBLIC ${COGITOR_MBEDTLS_LIBRARIES})

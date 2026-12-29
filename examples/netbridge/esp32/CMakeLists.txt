@@ -9,7 +9,7 @@ if(NOT COGITOR_NETBRIDGE_DIR)
 endif()
 
 set(EXTRA_COMPONENT_DIRS
-    "${COGITOR_SDK_DIR}/ports/esp32/components"
+    "${COGITOR_SDK_DIR}/components"
     "${COGITOR_SDK_DIR}/integrations/netbridge/esp32"
     "${COGITOR_NETBRIDGE_DIR}/hosts/esp32")
 

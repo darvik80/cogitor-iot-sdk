@@ -6,6 +6,7 @@ on:
     paths:
       - "src/**"
       - "ports/**"
+      - "components/**"
       - "examples/**"
       - "cmake/**"
       - "CMakeLists.txt"

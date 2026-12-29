@@ -45,7 +45,7 @@ if(COGITOR_STM32_DTLS)
     if(NOT COGITOR_MBEDTLS_INCLUDE_DIRS)
         message(FATAL_ERROR "COGITOR_MBEDTLS_INCLUDE_DIRS is required with COGITOR_STM32_DTLS=ON")
     endif()
-    list(APPEND _cogitor_stm32_sources ${CMAKE_SOURCE_DIR}/ports/esp32/components/cogitor-esp32/src/mbedtls_dtls.cpp)
+    list(APPEND _cogitor_stm32_sources ${CMAKE_SOURCE_DIR}/components/cogitor-esp32/src/mbedtls_dtls.cpp)
 endif()
 
 if(COGITOR_STM32_TLS)

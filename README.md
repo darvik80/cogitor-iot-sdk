@@ -39,7 +39,7 @@ flowchart LR
 - **LED-гирлянда extra.** `hal::LedStrip` абстрагирует адресные WS2812-ленты (на ESP32 — RMT TX), `garland::LedStripService` управляет несколькими лентами через RPC (`led_attach`, `led_detach`, `led_list`, `set_led`), а `garland::GarlandService` хранит JSON-конфигурацию в `hal::Storage`, планирует кадры на `Loop`, поддерживает 19 эффектов, окна тишины/активности, автоматическую смену и RPC `garland.get`/`garland.set`. Extra подключается опцией `COGITOR_EXTRA_GARLAND` (включается также в `examples/cogitor-iot-garland`).
 - **Платформенные расширения (applets).** `extensions::ExtensionService` публикует список приложений устройства в атрибутах (`features: ["extensions","rpc"]`, `transport`, `apps`) и обслуживает RPC `extension` (`list`, `info`, `config-get`, `config-set`, `start`, `stop`, `restart`, `transport.set`, `status`). Манифест описывает поля конфигурации для UI платформы, а `set_config` сохраняет изменения в `hal::Storage`. Desired-атрибуты с ключом имени расширения проходят тот же путь, что и `config-set`, и результат возвращается в reported (`on_attribute_update` подключается к `Session`). Extra подключается опцией `COGITOR_EXTRA_EXTENSIONS`.
 - **SPI-дисплей extra.** `display::Lcd` — драйвер RGB565-панелей GC9A01 и ST7789 поверх `hal::Spi`/`hal::Gpio`: инициализация контроллера, окна и отсечение, заливка, битмапы, пиксели, текст шрифтом 8×8, пакетная передача через фиксированный буфер, RGB565 и дизеринг Байера. `display::esp32::Esp32Lcd` — обёртка платы ESP32 с пинами и контроллером из Kconfig/menuconfig. Extra подключается опцией `COGITOR_EXTRA_DISPLAY`.
-- **Нативная конфигурация сборки.** Для ESP-IDF SDK поставляется набор самодостаточных компонентов `ports/esp32/components/cogitor-*`; новый ESP-IDF-проект получает их через компонентный менеджер (`git:` + `path:` в `idf_component.yml`) или подключает локальный checkout через `EXTRA_COMPONENT_DIRS`, объявляет нужные `cogitor-*` в зависимостях/`REQUIRES`, а параметры настраивает штатным `idf.py menuconfig` (меню `Cogitor IoT SDK` из `Kconfig.projbuild`). Для host/Linux/STM32 используется тот же набор `COGITOR_*` как обычные CMake-опции: интерактивно через `ccmake`/`cmake-gui` или пресетами `CMakePresets.json`; Python-обёртки не требуется.
+- **Нативная конфигурация сборки.** Для ESP-IDF SDK поставляется набор самодостаточных компонентов `components/cogitor-*`; новый ESP-IDF-проект получает их через компонентный менеджер (`git:` + `path:` в `idf_component.yml`) или подключает локальный checkout через `EXTRA_COMPONENT_DIRS`, объявляет нужные `cogitor-*` в зависимостях/`REQUIRES`, а параметры настраивает штатным `idf.py menuconfig` (меню `Cogitor IoT SDK` из `Kconfig.projbuild`). Для host/Linux/STM32 используется тот же набор `COGITOR_*` как обычные CMake-опции: интерактивно через `ccmake`/`cmake-gui` или пресетами `CMakePresets.json`; Python-обёртки не требуется.
 - **Прошивка ESP32 с Secure Boot / Flash Encryption.** Для уже переведённой в Secure Boot v2 + Flash Encryption платы ESP32 предусмотрены опциональный профиль `sdkconfig.defaults.secure` с совместимой таблицей разделов `partitions_secure.csv` и переносимый `tools/cogitor_flash_secure.py`: проверка ключа по digest, подпись RSA-PSS, верификация и запись приложения в OTA-раздел с `--no-stub --encrypt`. Обычные платы продолжают собираться и прошиваться штатным `idf.py flash`.
 - **Порты и интеграции.** Детерминированный host-порт для тестов, Linux-порт, STM32 (CMSIS, FreeRTOS, lwIP), ESP-IDF компонент и netbridge для сетевого канала STM32/ESP32.
 
@@ -119,17 +119,17 @@ ccmake -S . -B build/host
 
 ### ESP-IDF: компоненты `cogitor-*`
 
-SDK поставляется как набор самодостаточных ESP-IDF-компонентов в `ports/esp32/components/`: `cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`. У каждого компонента собственные `src/`, нужные `include/`, `CMakeLists.txt` и `idf_component.yml`, поэтому проект может получать их штатным компонентным менеджером по `git:` + `path:` из `idf_component.yml`. Новый проект создаётся обычным образом (`idf.py create-project ...`), и в его `main/idf_component.yml` перечисляются нужные компоненты (транзитивные зависимости подтягиваются автоматически):
+SDK поставляется как набор самодостаточных ESP-IDF-компонентов в `components/`: `cogitor-core`, `cogitor-mqtt`, `cogitor-coap`, `cogitor-iot`, `cogitor-motor`, `cogitor-app`, `cogitor-fs`, `cogitor-http`, `cogitor-ota`, `cogitor-ws`, `cogitor-garland`, `cogitor-display`, `cogitor-extensions`, `cogitor-esp32`. У каждого компонента собственные `src/`, нужные `include/`, `CMakeLists.txt` и `idf_component.yml`, поэтому проект может получать их штатным компонентным менеджером по `git:` + `path:` из `idf_component.yml`. Новый проект создаётся обычным образом (`idf.py create-project ...`), и в его `main/idf_component.yml` перечисляются нужные компоненты (транзитивные зависимости подтягиваются автоматически):
 
 ```yaml
 dependencies:
   cogitor-core:
     git: https://github.com/darvik80/cogitor-iot-sdk.git
-    path: ports/esp32/components/cogitor-core
+    path: components/cogitor-core
     version: master
   cogitor-iot:
     git: https://github.com/darvik80/cogitor-iot-sdk.git
-    path: ports/esp32/components/cogitor-iot
+    path: components/cogitor-iot
     version: master
   # ... остальные нужные компоненты: cogitor-esp32, cogitor-app и т.д.
 ```
@@ -138,7 +138,7 @@ dependencies:
 
 ```cmake
 set(COGITOR_SDK_DIR "<путь-к-cogitor-iot-sdk>" CACHE PATH "Cogitor IoT SDK root")
-set(EXTRA_COMPONENT_DIRS "${COGITOR_SDK_DIR}/ports/esp32/components")
+set(EXTRA_COMPONENT_DIRS "${COGITOR_SDK_DIR}/components")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(my_device)
 ```
@@ -254,23 +254,23 @@ ctest --test-dir build --output-on-failure
 
 | Путь | Назначение |
 | --- | --- |
-| `ports/esp32/components/cogitor-core/include/cogitor/core/` | `Loop`, `Result`, JSON, SHA-256, `StateMachine`, `function_ref`, фиксированные контейнеры |
-| `ports/esp32/components/cogitor-core/include/cogitor/hal/` | Контракты платформы: потоки, датаграммы, TLS/DTLS, хранилище, `BlockDevice`, GPIO/UART/SPI/I2C/PWM/Encoder/SDIO, системные функции, размещение памяти (`mem.hpp`, `mem_arena.hpp`) |
-| `ports/esp32/components/cogitor-core/include/cogitor/fs/` | Контракт `FileSystem`, `LittleFsVolume`, `SpiffsVolume`, `SdCardBlockDevice` |
-| `ports/esp32/components/cogitor-core/include/cogitor/proto/` | MQTT 5 и CoAP: типы, кодеки, клиенты |
-| `ports/esp32/components/cogitor-core/include/cogitor/iot/` | Каналы, `Transport`, `Session`, `MqttTransport`, `CoapTransport` |
-| `ports/esp32/components/cogitor-core/include/cogitor/http/` | Опциональный extra: `Headers`, `Request`/`Response`, `BodyReader`, `Client`, `Server` |
-| `ports/esp32/components/cogitor-core/include/cogitor/ota/` | Опциональный extra: `Manifest`/`Url`, `Downloader`/`HttpDownloader`, `FirmwareTarget`/`BlockDeviceTarget`, `Updater` |
-| `ports/esp32/components/cogitor-core/include/cogitor/ws/` | Опциональный extra: handshake, `Connection`, `WebSocketClient`, `WebSocketServer`, типы RFC 6455 |
-| `ports/esp32/components/cogitor-core/include/cogitor/sse/` | Опциональный extra: `Parser`, `Writer`, `Client`, `EventView` для `text/event-stream` |
-| `ports/esp32/components/cogitor-core/include/cogitor/extensions/` | Опциональный extra: `ExtensionService` — реестр расширений, манифесты, persisted-конфигурация и RPC `extension` |
-| `ports/esp32/components/cogitor-core/include/cogitor/garland/` | Опциональный extra: `effects`, `config`, `LedStripService`, `GarlandService` и JSON-конфигурация гирлянды |
-| `ports/esp32/components/cogitor-core/include/cogitor/display/` | Опциональный extra: RGB565-типы и дизеринг, шрифт 8×8, драйвер `Lcd` для GC9A01/ST7789 |
-| `ports/esp32/components/cogitor-core/include/cogitor/motor/` | Интерфейс `Motor`, PID, `VelocityRamp`, драйверы моторов |
-| `ports/esp32/components/cogitor-core/include/cogitor/app/` | `Service`, `IotService`, `MetricsService`, `MotorService`, `OtaService` |
-| `ports/esp32/components/cogitor-core/include/cogitor/adapters/` | Опциональные адаптеры AliCloud Alink и ThingsBoard |
-| `src/adapters/` | Опциональные адаптеры AliCloud Alink и ThingsBoard; основной код лежит в самодостаточных ESP-IDF-компонентах `ports/esp32/components/cogitor-*/{include,src}`, которые собирает и host/STM32-сборка из корневого `CMakeLists.txt` |
-| `ports/` | Порты `host`, `linux`, `stm32`, `esp32` (включая `MemoryBlockDevice`, `FlashBlockDevice`, `EspOtaTarget`, RMT WS2812, `Esp32Lcd` и Wi-Fi STA `WifiSta`); ESP-IDF-компоненты `cogitor-*` лежат в `ports/esp32/components/` вместе с `Kconfig.projbuild` для `idf.py menuconfig` |
+| `components/cogitor-core/include/cogitor/core/` | `Loop`, `Result`, JSON, SHA-256, `StateMachine`, `function_ref`, фиксированные контейнеры |
+| `components/cogitor-core/include/cogitor/hal/` | Контракты платформы: потоки, датаграммы, TLS/DTLS, хранилище, `BlockDevice`, GPIO/UART/SPI/I2C/PWM/Encoder/SDIO, системные функции, размещение памяти (`mem.hpp`, `mem_arena.hpp`) |
+| `components/cogitor-core/include/cogitor/fs/` | Контракт `FileSystem`, `LittleFsVolume`, `SpiffsVolume`, `SdCardBlockDevice` |
+| `components/cogitor-core/include/cogitor/proto/` | MQTT 5 и CoAP: типы, кодеки, клиенты |
+| `components/cogitor-core/include/cogitor/iot/` | Каналы, `Transport`, `Session`, `MqttTransport`, `CoapTransport` |
+| `components/cogitor-core/include/cogitor/http/` | Опциональный extra: `Headers`, `Request`/`Response`, `BodyReader`, `Client`, `Server` |
+| `components/cogitor-core/include/cogitor/ota/` | Опциональный extra: `Manifest`/`Url`, `Downloader`/`HttpDownloader`, `FirmwareTarget`/`BlockDeviceTarget`, `Updater` |
+| `components/cogitor-core/include/cogitor/ws/` | Опциональный extra: handshake, `Connection`, `WebSocketClient`, `WebSocketServer`, типы RFC 6455 |
+| `components/cogitor-core/include/cogitor/sse/` | Опциональный extra: `Parser`, `Writer`, `Client`, `EventView` для `text/event-stream` |
+| `components/cogitor-core/include/cogitor/extensions/` | Опциональный extra: `ExtensionService` — реестр расширений, манифесты, persisted-конфигурация и RPC `extension` |
+| `components/cogitor-core/include/cogitor/garland/` | Опциональный extra: `effects`, `config`, `LedStripService`, `GarlandService` и JSON-конфигурация гирлянды |
+| `components/cogitor-core/include/cogitor/display/` | Опциональный extra: RGB565-типы и дизеринг, шрифт 8×8, драйвер `Lcd` для GC9A01/ST7789 |
+| `components/cogitor-core/include/cogitor/motor/` | Интерфейс `Motor`, PID, `VelocityRamp`, драйверы моторов |
+| `components/cogitor-core/include/cogitor/app/` | `Service`, `IotService`, `MetricsService`, `MotorService`, `OtaService` |
+| `components/cogitor-core/include/cogitor/adapters/` | Опциональные адаптеры AliCloud Alink и ThingsBoard |
+| `src/adapters/` | Опциональные адаптеры AliCloud Alink и ThingsBoard; основной код лежит в самодостаточных ESP-IDF-компонентах `components/cogitor-*/{include,src}`, которые собирает и host/STM32-сборка из корневого `CMakeLists.txt` |
+| `ports/` | Порты `host`, `linux`, `stm32` и общий `common/`; ESP32-порт лежит в `components/cogitor-esp32` (`NvsStorage`, `FlashBlockDevice`, `EspOtaTarget`, RMT WS2812, `Esp32Lcd`, `WifiSta`) вместе с остальными `cogitor-*` и `Kconfig.projbuild` для `idf.py menuconfig` |
 | `tools/` | `cogitor_flash_secure.py` — подпись и шифрованная прошивка app для плат ESP32 Secure Boot v2 + Flash Encryption; `tools/ci/` — `deps.sh` (провижер из замка), `test_deps.sh` (его самопроверка) и `idf-docker.sh` (ESP-IDF как sibling-контейнер на runner'е Gitea) |
 | `integrations/netbridge/` | Интеграция netbridge для STM32 (CMake-цель) и ESP32 (ESP-IDF компонент) |
 | `examples/cogitor-iot-garland/` | ESP-IDF-пример: MQTT/TLS к IoT-платформе, расширения `iot`/`led`/`garland`, мигающие ленты GPIO16/GPIO17, конфигурация из платформы |
