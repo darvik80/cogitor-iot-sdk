@@ -1,39 +1,36 @@
 set(_cogitor_port_srcs
-    "../../src/loop_hooks.cpp"
-    "../../src/system.cpp"
-    "../../src/mem.cpp"
-    "../../src/tcp_stream.cpp"
-    "../../src/tls_stream.cpp"
-    "../../src/udp_datagram.cpp"
-    "../../src/nvs_storage.cpp"
-    "../../src/flash_block.cpp"
-    "../../src/gpio.cpp"
-    "../../src/uart.cpp"
-    "../../src/spi.cpp"
-    "../../src/i2c.cpp"
-    "../../src/pwm.cpp"
-    "../../src/encoder.cpp"
-    "../../src/sdio.cpp"
-    "../../src/wifi_sta.cpp"
-    "../../src/metrics.cpp")
+    src/loop_hooks.cpp
+    src/system.cpp
+    src/mem.cpp
+    src/tcp_stream.cpp
+    src/tls_stream.cpp
+    src/udp_datagram.cpp
+    src/nvs_storage.cpp
+    src/flash_block.cpp
+    src/gpio.cpp
+    src/uart.cpp
+    src/spi.cpp
+    src/i2c.cpp
+    src/pwm.cpp
+    src/encoder.cpp
+    src/sdio.cpp
+    src/wifi_sta.cpp
+    src/metrics.cpp
+    src/esp_ota_target.cpp)
 if(CONFIG_MBEDTLS_KEY_EXCHANGE_PSK AND CONFIG_MBEDTLS_SSL_PROTO_DTLS)
-    list(APPEND _cogitor_port_srcs "../../../common/mbedtls_dtls.cpp")
+    list(APPEND _cogitor_port_srcs src/mbedtls_dtls.cpp)
 endif()
 if(CONFIG_COGITOR_EXTRA_GARLAND)
-    list(APPEND _cogitor_port_srcs "../../src/led_strip.cpp")
+    list(APPEND _cogitor_port_srcs src/led_strip.cpp)
 endif()
 if(CONFIG_COGITOR_EXTRA_DISPLAY)
-    list(APPEND _cogitor_port_srcs "../../src/esp32_lcd.cpp")
+    list(APPEND _cogitor_port_srcs src/esp32_lcd.cpp)
 endif()
-set(_cogitor_port_reqs cogitor-core)
-if(CONFIG_COGITOR_EXTRA_OTA)
-    list(APPEND _cogitor_port_srcs "../../src/esp_ota_target.cpp")
-    list(APPEND _cogitor_port_reqs cogitor-ota)
-endif()
+set(_cogitor_port_reqs cogitor-core cogitor-ota)
 
 idf_component_register(
     SRCS ${_cogitor_port_srcs}
-    INCLUDE_DIRS "../../include" "../../../../include"
+    INCLUDE_DIRS include
     REQUIRES ${_cogitor_port_reqs}
     PRIV_REQUIRES
         esp_timer

@@ -1,17 +1,12 @@
 set(cogitor_app_srcs
-    "../../../../src/app/iot_service.cpp"
-    "../../../../src/app/metrics_service.cpp"
-    "../../../../src/app/motor_service.cpp")
-set(cogitor_app_reqs cogitor-core cogitor-iot cogitor-motor)
-if(CONFIG_COGITOR_EXTRA_OTA)
-    list(APPEND cogitor_app_srcs "../../../../src/app/ota_service.cpp")
-    list(APPEND cogitor_app_reqs cogitor-ota)
-endif()
+    src/iot_service.cpp
+    src/metrics_service.cpp
+    src/motor_service.cpp
+    src/ota_service.cpp)
 
 idf_component_register(
     SRCS ${cogitor_app_srcs}
-    INCLUDE_DIRS "../../../../include"
-    REQUIRES ${cogitor_app_reqs}
+    REQUIRES cogitor-core cogitor-iot cogitor-motor cogitor-ota
 )
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)
 target_compile_options(${COMPONENT_LIB} PRIVATE

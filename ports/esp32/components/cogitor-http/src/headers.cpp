@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-#include "http_internal.hpp"
+#include "cogitor/http/detail/http_internal.hpp"
 
 namespace cogitor::http {
 

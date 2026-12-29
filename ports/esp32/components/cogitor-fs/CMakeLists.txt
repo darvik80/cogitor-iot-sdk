@@ -1,5 +1,5 @@
 set(_cogitor_fs_srcs
-    "../../../../src/fs/sd_card.cpp")
+    src/sd_card.cpp)
 set(_cogitor_fs_incs "")
 set(_cogitor_fs_defs "")
 
@@ -14,7 +14,7 @@ if(CONFIG_COGITOR_FS_LITTLEFS)
         message(FATAL_ERROR "COGITOR_FS_LITTLEFS_DIR must point to the upstream littlefs directory containing lfs.c and lfs_util.c")
     endif()
     list(APPEND _cogitor_fs_srcs
-        "../../../../src/fs/littlefs_volume.cpp"
+        src/littlefs_volume.cpp
         "${COGITOR_FS_LITTLEFS_DIR}/lfs.c"
         "${COGITOR_FS_LITTLEFS_DIR}/lfs_util.c")
     list(APPEND _cogitor_fs_incs "${COGITOR_FS_LITTLEFS_DIR}")
@@ -28,21 +28,21 @@ if(CONFIG_COGITOR_FS_SPIFFS)
         message(FATAL_ERROR "COGITOR_FS_SPIFFS_DIR must point to the upstream SPIFFS src directory containing spiffs_nucleus.c")
     endif()
     list(APPEND _cogitor_fs_srcs
-        "../../../../src/fs/spiffs_volume.cpp"
+        src/spiffs_volume.cpp
         "${COGITOR_FS_SPIFFS_DIR}/spiffs_cache.c"
         "${COGITOR_FS_SPIFFS_DIR}/spiffs_check.c"
         "${COGITOR_FS_SPIFFS_DIR}/spiffs_gc.c"
         "${COGITOR_FS_SPIFFS_DIR}/spiffs_hydrogen.c"
         "${COGITOR_FS_SPIFFS_DIR}/spiffs_nucleus.c")
     list(APPEND _cogitor_fs_incs
-        "${CMAKE_CURRENT_LIST_DIR}/../../../../src/fs/spiffs_config"
+        "${CMAKE_CURRENT_LIST_DIR}/src/spiffs_config"
         "${COGITOR_FS_SPIFFS_DIR}")
     list(APPEND _cogitor_fs_defs COGITOR_FS_HAVE_SPIFFS=1)
 endif()
 
 idf_component_register(
     SRCS ${_cogitor_fs_srcs}
-    INCLUDE_DIRS "../../../../include" ${_cogitor_fs_incs}
+    INCLUDE_DIRS ${_cogitor_fs_incs}
     REQUIRES cogitor-core
 )
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)

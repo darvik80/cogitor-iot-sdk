@@ -3,9 +3,8 @@
 # Layered on top of the base profile; credentials, Wi-Fi and the platform host
 # still come from sdkconfig:
 #   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.psram" idf.py build
-# Add sdkconfig.defaults.secure (and .ota / .coap) as extra layers for a Secure
-# Boot board, for example:
-#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.psram"
+# Add sdkconfig.defaults.secure as an extra layer for a Secure Boot board, for example:
+#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.psram"
 #
 # Module marking: ESP32-S3 N8R8 / N16R8 = octal PSRAM (SPIRAM_MODE_OCT below),
 # N8R2 = quad (use CONFIG_SPIRAM_MODE_QUAD=y instead), no "R" = no PSRAM.
@@ -15,11 +14,9 @@
 # PreferPsram allocates from internal RAM. SPIRAM_USE_CAPS_ALLOC keeps regular
 # malloc() on internal RAM; only hal::malloc_place()/MemBuf/construct_place and
 # the TLS CA copy (PreferPsram) use PSRAM, and only because
-# COGITOR_PREFER_PSRAM=y opts in.
-#
-# Large static objects stay in internal .bss with this profile; to move them
-# into PSRAM (.ext_ram.bss) use sdkconfig.defaults.psram-bss instead (the two
-# overlays are mutually exclusive).
+# COGITOR_PREFER_PSRAM=y opts in. The example's own objects stay in internal
+# RAM; they need no special placement, and the Wi-Fi and DMA paths must stay
+# there anyway.
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y

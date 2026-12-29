@@ -17,7 +17,6 @@ on:
   push:
     branches: [master]
     paths:
-      - "include/**"
       - "src/**"
       - "ports/**"
       - "examples/**"
@@ -49,27 +48,20 @@ jobs:
         include:
           - name: base
             profiles: sdkconfig.defaults
-          - name: coap
-            profiles: sdkconfig.defaults;sdkconfig.defaults.coap
-          - name: ota
-            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota
-            secure: true
-          - name: ota-ca-bundle
-            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle
-            secure: true
+            plain: true
+          - name: ota-bundle
+            profiles: sdkconfig.defaults;sdkconfig.defaults.ota-bundle
+            plain: true
             bundle: true
-          - name: ota-slots
-            profiles: sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota
-            plain: true
-          - name: ota-slots-bundle
-            profiles: sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle
-            plain: true
+          - name: secure
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure
+            secure: true
+          - name: secure-bundle
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota-bundle
+            secure: true
             bundle: true
           - name: psram
-            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.psram
-            secure: true
-          - name: psram-bss
-            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.psram-bss
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.psram
             secure: true
     steps:
       - uses: actions/checkout@v4

@@ -17,9 +17,9 @@ function(cogitor_make_header_checks out_var include_root prefix)
 endfunction()
 
 file(GLOB_RECURSE COGITOR_PUBLIC_HEADERS
-    "${CMAKE_SOURCE_DIR}/include/cogitor/*.hpp")
+    "${CMAKE_SOURCE_DIR}/ports/esp32/components/cogitor-core/include/cogitor/*.hpp")
 cogitor_make_header_checks(COGITOR_HDR_CHECK_SOURCES
-    "${CMAKE_SOURCE_DIR}/include" "" ${COGITOR_PUBLIC_HEADERS})
+    "${CMAKE_SOURCE_DIR}/ports/esp32/components/cogitor-core/include" "" ${COGITOR_PUBLIC_HEADERS})
 
 file(GLOB_RECURSE COGITOR_HOST_HEADERS
     "${CMAKE_SOURCE_DIR}/ports/host/include/cogitor/*.hpp")
@@ -29,10 +29,15 @@ cogitor_make_header_checks(COGITOR_HOST_HDR_CHECK_SOURCES
 # Embedded port headers are self-contained and host-compilable, so validate them here too.
 set(COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES "")
 foreach(port IN ITEMS stm32 esp32)
+    if(port STREQUAL "esp32")
+        set(_port_include_dir "${CMAKE_SOURCE_DIR}/ports/esp32/components/cogitor-esp32/include")
+    else()
+        set(_port_include_dir "${CMAKE_SOURCE_DIR}/ports/${port}/include")
+    endif()
     file(GLOB_RECURSE port_headers
-        "${CMAKE_SOURCE_DIR}/ports/${port}/include/cogitor/*.hpp")
+        "${_port_include_dir}/cogitor/*.hpp")
     cogitor_make_header_checks(port_hdr_sources
-        "${CMAKE_SOURCE_DIR}/ports/${port}/include" "${port}_" ${port_headers})
+        "${_port_include_dir}" "${port}_" ${port_headers})
     list(APPEND COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES ${port_hdr_sources})
 endforeach()
 
@@ -129,7 +134,7 @@ add_executable(cogitor_tests
     ${COGITOR_EMBEDDED_PORT_HDR_CHECK_SOURCES})
 target_include_directories(cogitor_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/ports/stm32/include"
-    "${CMAKE_SOURCE_DIR}/ports/esp32/include"
+    "${CMAKE_SOURCE_DIR}/ports/esp32/components/cogitor-esp32/include"
     ${COGITOR_EXTRA_TEST_INCLUDES})
 target_link_libraries(cogitor_tests PRIVATE
     cogitor::app
@@ -184,7 +189,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(cogitor_tests_linux PRIVATE
         "${CMAKE_SOURCE_DIR}/ports/host/include"
         "${CMAKE_SOURCE_DIR}/ports/stm32/include"
-        "${CMAKE_SOURCE_DIR}/ports/esp32/include"
+        "${CMAKE_SOURCE_DIR}/ports/esp32/components/cogitor-esp32/include"
         ${COGITOR_EXTRA_TEST_INCLUDES})
     target_link_libraries(cogitor_tests_linux PRIVATE
         cogitor::app

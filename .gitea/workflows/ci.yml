@@ -55,9 +55,7 @@ jobs:
       matrix:
         include:
           - name: default
-            args: -DCOGITOR_EXTRA_HTTP=ON -DCOGITOR_EXTRA_WS=ON -DCOGITOR_EXTRA_OTA=ON
-          - name: no-ota
-            args: -DCOGITOR_EXTRA_OTA=OFF
+            args: -DCOGITOR_EXTRA_HTTP=ON -DCOGITOR_EXTRA_WS=ON
           - name: ota-without-http
             args: -DCOGITOR_EXTRA_HTTP=OFF -DCOGITOR_EXTRA_WS=OFF
           - name: no-ws

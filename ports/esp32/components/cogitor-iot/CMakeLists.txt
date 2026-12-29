@@ -1,9 +1,8 @@
 idf_component_register(
     SRCS
-        "../../../../src/iot/coap_transport.cpp"
-        "../../../../src/iot/mqtt_transport.cpp"
-        "../../../../src/iot/session.cpp"
-    INCLUDE_DIRS "../../../../include"
+        src/coap_transport.cpp
+        src/mqtt_transport.cpp
+        src/session.cpp
     REQUIRES cogitor-core cogitor-mqtt cogitor-coap
 )
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)

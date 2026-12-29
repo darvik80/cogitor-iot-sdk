@@ -5,7 +5,7 @@
 
 #include "cogitor/http/message.hpp"
 
-#include "../http/http_internal.hpp"
+#include "cogitor/http/detail/http_internal.hpp"
 #include "../ws/ws_internal.hpp"
 
 namespace cogitor::sse {

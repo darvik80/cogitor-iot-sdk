@@ -5,12 +5,12 @@
 # main/certs. Use it when the firmware URL is served under a public CA (Let's Encrypt,
 # a CDN) so no public root has to be added to the project.
 #
-#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle"
+#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.ota-bundle" idf.py build
+#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota-bundle" idf.py build
 #
-# Needs a two-slot table from either sdkconfig.defaults.slots or
-# sdkconfig.defaults.secure: the bundle adds ~64 KB of .rodata and the resulting
-# image (0x1011b0) no longer fits the 1 MB slots of the stock ESP-IDF dual-OTA
-# table, let alone the single factory slot of the default one.
+# The bundle adds ~64 KB of .rodata; both slot layouts (partitions_ota.csv from the
+# base profile, partitions_secure.csv from sdkconfig.defaults.secure) leave room
+# for it.
 #
 # Needs CONFIG_MBEDTLS_CERTIFICATE_BUNDLE (selected below) with DEFAULT_FULL or
 # DEFAULT_CMN: with DEFAULT_NONE the bundle is empty and every download fails the

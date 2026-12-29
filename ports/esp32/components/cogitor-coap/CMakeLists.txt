@@ -1,8 +1,7 @@
 idf_component_register(
     SRCS
-        "../../../../src/proto/coap/codec.cpp"
-        "../../../../src/proto/coap/client.cpp"
-    INCLUDE_DIRS "../../../../include"
+        src/codec.cpp
+        src/client.cpp
     REQUIRES cogitor-core
 )
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)

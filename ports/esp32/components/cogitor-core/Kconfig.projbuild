@@ -15,14 +15,6 @@ menu "Cogitor IoT SDK"
             help
                 Native HTTP/1.1 client and server over hal::Stream.
 
-        config COGITOR_EXTRA_OTA
-            bool "Build OTA update extra"
-            default y
-            help
-                OTA manifest/updater engine; adds HttpDownloader when HTTP is enabled.
-                Also builds ota::esp32::EspOtaTarget over the esp_ota_* API, which
-                needs a partition table with two app slots.
-
         config COGITOR_EXTRA_WS
             bool "Build WebSocket/SSE extra"
             depends on COGITOR_EXTRA_HTTP

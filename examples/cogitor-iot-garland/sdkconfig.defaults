@@ -2,8 +2,7 @@
 # Target, Wi-Fi and device credentials live in sdkconfig (idf.py menuconfig).
 CONFIG_COGITOR_EXTRA_EXTENSIONS=y
 CONFIG_COGITOR_EXTRA_GARLAND=y
-CONFIG_COGITOR_EXTRA_HTTP=n
-CONFIG_COGITOR_EXTRA_OTA=n
+CONFIG_COGITOR_EXTRA_HTTP=y
 CONFIG_COGITOR_EXTRA_WS=n
 CONFIG_COGITOR_EXTRA_DISPLAY=n
 CONFIG_COGITOR_FS_LITTLEFS=n
@@ -11,3 +10,13 @@ CONFIG_COGITOR_FS_LITTLEFS=n
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
 CONFIG_ESP_TLS_INSECURE=n
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
+
+# The example always builds OTA, which installs into the app slot following the
+# running one. The ESP-IDF default table has a single factory slot and a 2 MB
+# flash setting, so the plain board uses partitions_ota.csv (4 MB, 1.5 MB per
+# slot); a Secure Boot board swaps in partitions_secure.csv through
+# sdkconfig.defaults.secure.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_ota.csv"
+CONFIG_PARTITION_TABLE_MD5=y

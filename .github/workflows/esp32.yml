@@ -4,7 +4,6 @@ on:
   push:
     branches: [master]
     paths:
-      - "include/**"
       - "src/**"
       - "ports/**"
       - "examples/**"
@@ -57,38 +56,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # OTA needs a two-app-slot table. Secure Boot boards take it from
-        # sdkconfig.defaults.secure (16 MB, ota_0/ota_1, nvs_key); unprovisioned
-        # boards from sdkconfig.defaults.slots (partitions_ota.csv, 4 MB). The
-        # ESP-IDF default tables do not qualify: the 2 MB one has a single factory
-        # slot (the CA-bundle image overflows it at 0x1011b0 against 0x100000, which
-        # makes check_sizes.py fail the build) and the stock dual-OTA one gives each
-        # slot 1 MB. Secure Boot here is configuration only; the signing key never
+        # OTA is part of the example, so every row needs a two-app-slot table.
+        # The base profile carries the plain-board one (partitions_ota.csv, 4 MB,
+        # 1.5 MB per slot); sdkconfig.defaults.secure swaps in partitions_secure.csv
+        # (16 MB, ota_0/ota_1, nvs_key) for a provisioned board. The ESP-IDF default
+        # tables do not qualify: the 2 MB one has a single factory slot and the
+        # stock dual-OTA one gives each slot 1 MB, which the CA-bundle image
+        # overflows. Secure Boot here is configuration only; the signing key never
         # enters CI, so these builds stay unsigned.
         include:
           - name: base
             profiles: sdkconfig.defaults
-          - name: coap
-            profiles: sdkconfig.defaults;sdkconfig.defaults.coap
-          - name: ota
-            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota
-            secure: true
-          - name: ota-ca-bundle
-            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle
-            secure: true
+            plain: true
+          - name: ota-bundle
+            profiles: sdkconfig.defaults;sdkconfig.defaults.ota-bundle
+            plain: true
             bundle: true
-          - name: ota-slots
-            profiles: sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota
-            plain: true
-          - name: ota-slots-bundle
-            profiles: sdkconfig.defaults;sdkconfig.defaults.slots;sdkconfig.defaults.ota;sdkconfig.defaults.ota-bundle
-            plain: true
+          - name: secure
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure
+            secure: true
+          - name: secure-bundle
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota-bundle
+            secure: true
             bundle: true
           - name: psram
-            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.psram
-            secure: true
-          - name: psram-bss
-            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.ota;sdkconfig.defaults.psram-bss
+            profiles: sdkconfig.defaults;sdkconfig.defaults.secure;sdkconfig.defaults.psram
             secure: true
     steps:
       - uses: actions/checkout@v4
