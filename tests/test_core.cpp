@@ -1,9 +1,7 @@
 #include "harness.hpp"
 
 #include <cstring>
-#include <string_view>
 
-#include "cogitor/app/service_manager.hpp"
 #include "cogitor/core/fixed_string.hpp"
 #include "cogitor/core/function_ref.hpp"
 #include "cogitor/core/result.hpp"
@@ -153,173 +151,6 @@ void test_function_ref()
     CHECK_EQ_INT(g_calls, 1);
 }
 
-struct RecService final : cogitor::app::Service {
-    const char* name_ = "svc";
-    char* log = nullptr;
-    int* log_len = nullptr;
-    bool fail_init = false;
-    bool fail_start = false;
-    bool healthy_ = true;
-    int inits = 0;
-    int starts = 0;
-    int stops = 0;
-
-    RecService() noexcept = default;
-    explicit RecService(const char* name) noexcept : name_(name) {}
-
-    const char* name() const noexcept override { return name_; }
-    bool init() noexcept override
-    {
-        ++inits;
-        record('I');
-        return !fail_init;
-    }
-    bool start() noexcept override
-    {
-        ++starts;
-        record('S');
-        return !fail_start;
-    }
-    void stop() noexcept override
-    {
-        ++stops;
-        record('T');
-    }
-    bool healthy() const noexcept override { return healthy_; }
-
-private:
-    void record(char ch) noexcept
-    {
-        if (log != nullptr && log_len != nullptr && *log_len < 31) {
-            log[(*log_len)++] = ch;
-            log[*log_len] = '\0';
-        }
-    }
-};
-
-struct AuxService final : cogitor::app::Service {
-    const char* name() const noexcept override { return "aux"; }
-    bool init() noexcept override { return true; }
-    bool start() noexcept override { return true; }
-    void stop() noexcept override {}
-    bool healthy() const noexcept override { return true; }
-};
-
-void test_service_manager()
-{
-    using cogitor::app::ServiceManager;
-    ServiceManager mgr;
-    char log[32] = {};
-    int log_len = 0;
-    RecService s0("s0");
-    RecService s1("s1");
-    RecService s2("s2");
-    for (RecService* s : {&s0, &s1, &s2}) {
-        s->log = log;
-        s->log_len = &log_len;
-    }
-
-    CHECK(!mgr.add(s0, 1u));
-    CHECK(mgr.get<RecService>() == nullptr);
-    CHECK(mgr.add(s0));
-    CHECK(mgr.get<RecService>() == &s0);
-    CHECK(!mgr.add(s1, 3u));
-    CHECK(mgr.add(s1, 1u));
-    CHECK(mgr.add(s2, 3u));
-    CHECK_EQ_INT(mgr.count(), 3);
-    CHECK(mgr.get<RecService>() == &s0);
-
-    CHECK(mgr.bring_up());
-    CHECK(std::string_view(log) == "ISISIS");
-    CHECK(mgr.healthy());
-    CHECK(mgr.bring_up());
-    CHECK(std::string_view(log) == "ISISIS");
-
-    mgr.shut_down();
-    CHECK(std::string_view(log) == "ISISISTTT");
-    CHECK(!mgr.healthy());
-    CHECK_EQ_INT(s0.stops, 1);
-
-    log_len = 0;
-    log[0] = '\0';
-    s0.stops = 0;
-    s1.stops = 0;
-    s2.stops = 0;
-    s1.fail_start = true;
-    CHECK(!mgr.bring_up());
-    CHECK(std::string_view(log) == "ISISTT");
-    CHECK_EQ_INT(s0.stops, 1);
-    CHECK_EQ_INT(s1.stops, 1);
-    CHECK_EQ_INT(s2.inits, 1);
-    CHECK_EQ_INT(s2.starts, 1);
-
-    s1.fail_start = false;
-    log_len = 0;
-    log[0] = '\0';
-    CHECK(mgr.bring_up());
-    CHECK(std::string_view(log) == "ISISIS");
-    CHECK(mgr.healthy());
-    s2.healthy_ = false;
-    CHECK(!mgr.healthy());
-    s2.healthy_ = true;
-    mgr.shut_down();
-
-    // init() failure rolls back only already-started services.
-    ServiceManager m2;
-    RecService a("a");
-    RecService b("b");
-    a.log = log;
-    a.log_len = &log_len;
-    b.log = log;
-    b.log_len = &log_len;
-    b.fail_init = true;
-    CHECK(m2.add(a));
-    CHECK(m2.add(b, 1u));
-    log_len = 0;
-    log[0] = '\0';
-    CHECK(!m2.bring_up());
-    CHECK(std::string_view(log) == "ISIT");
-    CHECK_EQ_INT(a.stops, 1);
-    CHECK_EQ_INT(b.inits, 1);
-    CHECK_EQ_INT(b.stops, 0);
-
-    // Capacity.
-    const int max = ServiceManager::kMaxServices;
-    ServiceManager full;
-    RecService pool[ServiceManager::kMaxServices + 1];
-    int added = 0;
-    for (int i = 0; i <= max; ++i) {
-        if (full.add(pool[i], i == 0 ? 0u : 1u)) {
-            ++added;
-        }
-    }
-    CHECK_EQ_INT(added, max);
-    CHECK_EQ_INT(full.count(), max);
-
-    // Typed lookup returns the first service of the concrete type.
-    ServiceManager registry;
-    CHECK(registry.get<RecService>() == nullptr);
-    CHECK(registry.get<AuxService>() == nullptr);
-    RecService r1("r1");
-    RecService r2("r2");
-    AuxService aux;
-    CHECK(registry.add(aux));
-    CHECK(registry.add(r1));
-    CHECK(registry.add(r2));
-    CHECK(registry.get<AuxService>() == &aux);
-    CHECK(registry.get<RecService>() == &r1);
-    const ServiceManager& const_registry = registry;
-    CHECK(const_registry.get<AuxService>() == &aux);
-    CHECK(const_registry.get<RecService>() == &r1);
-
-    // A service added through the Service base carries no type token.
-    ServiceManager untyped;
-    AuxService only;
-    cogitor::app::Service& base = only;
-    CHECK(untyped.add(base));
-    CHECK(untyped.get<AuxService>() == nullptr);
-}
-
 } // namespace
 
 void core()
@@ -329,7 +160,6 @@ void core()
     test_static_vector();
     test_ring_buffer();
     test_function_ref();
-    test_service_manager();
 }
 
 } // namespace tests

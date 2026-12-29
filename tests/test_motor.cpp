@@ -5,7 +5,6 @@
 #include <vector>
 
 #include "cogitor/app/motor_service.hpp"
-#include "cogitor/app/service_manager.hpp"
 #include "cogitor/core/json.hpp"
 #include "cogitor/hal/host.hpp"
 #include "cogitor/iot/session.hpp"

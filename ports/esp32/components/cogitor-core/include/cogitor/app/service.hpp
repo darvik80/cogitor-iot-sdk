@@ -2,7 +2,7 @@
 
 namespace cogitor::app {
 
-/// Long-lived device capability. Lifecycle is driven by ServiceManager in order.
+/// Long-lived device capability with an explicit init/start/stop lifecycle.
 class Service {
 public:
     virtual ~Service() = default;

@@ -11,7 +11,8 @@ which third-party sources to compile.
 ## Layout
 
 - `main.cpp` — example configuration, two FreeRTOS tasks (`app`, `web`), the
-  `TcpStream → TlsStream → mqtt::Client → iot::MqttTransport` stack, `ServiceManager`,
+  `TcpStream → TlsStream → mqtt::Client → iot::MqttTransport` stack, the service
+  startup (`NetbridgeStm32` → `IotService` → `MetricsService`),
   and the status source behind the page.
 - `CMakeLists.txt` — the whole project: dependency paths, FreeRTOS/lwIP/mbedTLS
   libraries, the firmware, `.bin`/`.hex`, and the `flash` target.
@@ -124,7 +125,7 @@ logs `no platform CA`.
    usual way to get it.
 
 4. `COGITOR_EXAMPLE_WIFI_SSID`/`_PASSWORD` are the Wi-Fi the ESP32 bridge joins; they are
-   handed to the bridge over the netlink after `bring_up()`.
+   handed to the bridge over the netlink after the services start.
 
 The configuration strings reach the binary as compiler macros (`COGITOR_EXAMPLE_*`), so one
 built image corresponds to one platform installation. That is deliberate: a fallback of
@@ -183,7 +184,7 @@ is storage, not RAM); and `bridgeHeapFree`/`bridgeHeapMin`, because querying the
 blocks until it answers while `NetLink` belongs to the netlink task.
 
 `iot/identity.cpp` publishes the attributes — once per transition into `online` (the
-callback is installed before `bring_up()` and `app::IotService` chains it after its own
+callback is installed before the services start and `app::IotService` chains it after its own
 `ota_version`/NTP work): `mcu`, `netlink` (`spi2` or `usart3`, read back from
 `NETLINK_TRANSPORT` instead of a second switch), `coreHz`, `httpPort`, `tls`. The session
 adds `firmwareVersion` and `otaModule`. `apps`, `features` and `transport` will not appear

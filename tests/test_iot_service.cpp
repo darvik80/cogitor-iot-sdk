@@ -4,8 +4,6 @@
 #include <vector>
 
 #include "cogitor/app/iot_service.hpp"
-#include "cogitor/app/service_manager.hpp"
-#include "cogitor/app/service.hpp"
 #include "fake_stream.hpp"
 #include "harness.hpp"
 
@@ -1075,55 +1073,6 @@ void test_loop_resource_failures()
     CHECK(!idle.healthy());
 }
 
-struct DummyService final : app::Service {
-    const char* name() const noexcept override { return "dummy"; }
-    bool healthy_ = true;
-    int starts = 0;
-    int stops = 0;
-    bool start() noexcept override
-    {
-        ++starts;
-        return true;
-    }
-    void stop() noexcept override { ++stops; }
-    bool healthy() const noexcept override { return healthy_; }
-};
-
-void test_service_manager_integration()
-{
-    g_net_up_flag = true;
-    test::g_fake_now = 0;
-    Loop loop(loop_hooks());
-    FakeIotTransport tr;
-    FakeStorage st;
-    iot::Session session(tr, device_cfg(), st);
-    DummyService dummy;
-    app::IotService svc(session, loop, quiet_opts());
-    app::ServiceManager mgr;
-    CHECK(mgr.add(dummy));
-    CHECK(mgr.add(svc, 1u));
-    CHECK(!mgr.healthy());
-    CHECK(mgr.bring_up());
-    CHECK(mgr.healthy());
-    CHECK(svc.online());
-    CHECK_EQ_INT(dummy.starts, 1);
-    CHECK_EQ_INT(tr.start_calls, 1);
-
-    mgr.shut_down();
-    CHECK(!mgr.healthy());
-    CHECK(!svc.online());
-    CHECK_EQ_INT(dummy.stops, 1);
-    CHECK_EQ_INT(tr.stop_calls, 1);
-    CHECK_EQ_INT(loop.active_timers(), 0);
-
-    CHECK(mgr.bring_up());
-    CHECK(mgr.healthy());
-    CHECK(svc.online());
-    CHECK_EQ_INT(tr.start_calls, 2);
-    mgr.shut_down();
-    CHECK_EQ_INT(tr.stop_calls, 2);
-}
-
 } // namespace
 
 void iot_service()
@@ -1140,7 +1089,6 @@ void iot_service()
     test_logs_and_metrics();
     test_reentrant_stop_from_callback();
     test_loop_resource_failures();
-    test_service_manager_integration();
 }
 
 } // namespace tests

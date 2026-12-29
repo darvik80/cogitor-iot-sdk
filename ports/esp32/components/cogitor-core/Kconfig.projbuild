@@ -95,11 +95,6 @@ menu "Cogitor IoT SDK"
             range 1 32
             default 8
 
-        config COGITOR_APP_MAX_SERVICES
-            int "Max services in ServiceManager"
-            range 1 64
-            default 12
-
         config COGITOR_MQTT_RX_BUF
             int "MQTT RX buffer bytes"
             range 256 16384

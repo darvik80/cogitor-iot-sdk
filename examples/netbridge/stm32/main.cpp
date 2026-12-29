@@ -19,7 +19,6 @@
 #include "lwip/tcpip.h"
 
 #include "cogitor/app/netbridge_stm32.hpp"
-#include "cogitor/app/service_manager.hpp"
 #include "cogitor/core/loop.hpp"
 #include "cogitor/hal/mbedtls_tls.hpp"
 #include "cogitor/hal/port.hpp"
@@ -324,16 +323,9 @@ void app_task(void* /*arg*/)
     g_netbridge = &netbridge;
     g_iot = &example.iot();
 
-    app::ServiceManager services;
-    if (!services.add(netbridge) || !services.add(example.iot(), 1u) ||
-        !services.add(example.metrics(), 1u << 1)) {
-        hal::log_write(hal::LogLevel::Error, "app", "service registration failed");
-        vTaskDelete(nullptr);
-        return;
-    }
-
     hal::log_write(hal::LogLevel::Info, "app", "bring_up");
-    const bool up = services.bring_up();
+    const bool up = netbridge.init() && netbridge.start() && example.iot().init() &&
+                    example.iot().start() && example.metrics().init() && example.metrics().start();
     hal::log_write(hal::LogLevel::Info, "app",
                    up ? "bring_up ok" : "services did not come up");
     if (up) {

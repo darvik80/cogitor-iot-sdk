@@ -2,7 +2,6 @@
 
 #include "cogitor/app/netbridge_esp32.hpp"
 #include "cogitor/app/netbridge_metrics.hpp"
-#include "cogitor/app/service_manager.hpp"
 #include "cogitor/core/loop.hpp"
 #include "cogitor/hal/esp32.hpp"
 #include "cogitor/hal/mbedtls_dtls.hpp"
@@ -95,12 +94,10 @@ extern "C" void app_main(void)
         return;
     }
 
-    app::ServiceManager services;
-    if (!services.add(netbridge) || !services.add(app.iot(), 1u) ||
-        !services.add(app.metrics(), 1u << 1)) {
-        return;
-    }
-    if (!services.bring_up()) {
+    // Start order: netbridge brings up the link, IotService connects through it,
+    // metrics publishes after IotService.
+    if (!netbridge.init() || !netbridge.start() || !app.iot().init() || !app.iot().start() ||
+        !app.metrics().init() || !app.metrics().start()) {
         return;
     }
 

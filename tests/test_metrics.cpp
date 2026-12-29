@@ -6,7 +6,6 @@
 #include <vector>
 
 #include "cogitor/app/metrics_service.hpp"
-#include "cogitor/app/service_manager.hpp"
 #include "cogitor/hal/metrics.hpp"
 #include "fake_stream.hpp"
 #include "harness.hpp"
@@ -621,46 +620,6 @@ void test_default_uptime_from_hal()
     }
 }
 
-void test_service_manager_integration()
-{
-    test::g_fake_now = 0;
-    g_uptime = 42;
-    Loop loop(loop_hooks());
-    FakeTransport tr;
-    FakeStorage st;
-    iot::Session session(tr, device_cfg(), st);
-    CHECK(session.start() == Status::Ok);
-
-    HeapSource heap;
-    app::MetricsServiceOptions opts{};
-    opts.interval_ms = 1000;
-    opts.uptime = &fake_uptime;
-    app::MetricsService svc(session, loop, opts);
-    CHECK(svc.add_source(heap) == Status::Ok);
-
-    app::ServiceManager mgr;
-    CHECK(mgr.add(svc));
-    CHECK(!mgr.healthy());
-    CHECK(mgr.bring_up());
-    CHECK(mgr.healthy());
-    CHECK_EQ_INT(loop.active_timers(), 1);
-
-    advance(loop, 1000);
-    CHECK_EQ_INT(tr.telemetry_count(), 1);
-
-    mgr.shut_down();
-    CHECK(!mgr.healthy());
-    CHECK_EQ_INT(loop.active_timers(), 0);
-    advance(loop, 2000);
-    CHECK_EQ_INT(tr.telemetry_count(), 1);
-
-    CHECK(mgr.bring_up());
-    CHECK(mgr.healthy());
-    advance(loop, 3000);
-    CHECK_EQ_INT(tr.telemetry_count(), 2);
-    mgr.shut_down();
-}
-
 } // namespace
 
 void metrics()
@@ -677,7 +636,6 @@ void metrics()
     test_manual_only_interval_zero();
     test_start_without_free_timer();
     test_default_uptime_from_hal();
-    test_service_manager_integration();
 }
 
 } // namespace tests

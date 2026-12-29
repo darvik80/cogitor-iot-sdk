@@ -11,8 +11,8 @@ CMake-проект — так же, как продуктовая прошивк
 ## Структура
 
 - `main.cpp` — конфигурация примера, две задачи FreeRTOS (`app`, `web`), стек
-  `TcpStream → TlsStream → mqtt::Client → iot::MqttTransport`, `ServiceManager`,
-  источник статуса для страницы.
+  `TcpStream → TlsStream → mqtt::Client → iot::MqttTransport`, запуск сервисов
+  (`NetbridgeStm32` → `IotService` → `MetricsService`), источник статуса для страницы.
 - `CMakeLists.txt` — проект целиком: пути к зависимостям, библиотеки FreeRTOS/lwIP/mbedTLS,
   прошивка, `.bin`/`.hex`, цель `flash`.
 - `board/board.{h,cpp}` — тактовый генератор 400 МГц (HSE 25 МГц → PLL1), два светодиода,
@@ -120,7 +120,7 @@ Netlink по умолчанию — USART3 (`NETLINK_TRANSPORT=uart`); для SP
    `InvalidArg` (перенастройка без переменной окружения — типичный способ это получить).
 
 4. `COGITOR_EXAMPLE_WIFI_SSID`/`_PASSWORD` — это Wi-Fi, к которому подключается
-   ESP32-мост; они уходят в мост по netlink после `bring_up()`.
+   ESP32-мост; они уходят в мост по netlink после запуска сервисов.
 
 Строки конфигурации попадают в бинарь как макросы компилятора
 (`COGITOR_EXAMPLE_*`), поэтому один собранный образ соответствует одной установке
@@ -176,7 +176,7 @@ ESP32), `freePsram`/`minFreePsram` — на плате нет PSRAM (внешн�
 который блокирует до ответа, тогда как `NetLink` принадлежит задаче netlink.
 
 Атрибуты устройства публикует `iot/identity.cpp` — один раз при каждом входе в
-`online` (колбэк ставится до `bring_up()`, `app::IotService` вызывает его после своих
+`online` (колбэк ставится до `start()` сервисов, `app::IotService` вызывает его после своих
 `ota_version`/NTP): `mcu`, `netlink` (`spi2` или `usart3` — значение приходит из
 `NETLINK_TRANSPORT`, второго переключателя в примере нет), `coreHz`, `httpPort`, `tls`.
 `firmwareVersion` и `otaModule` добавляет сессия. `apps`, `features` и `transport`

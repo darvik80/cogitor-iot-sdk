@@ -83,12 +83,12 @@ namespace cogitor_example {
 
 GarlandApp::GarlandApp() noexcept
     : wifi_(CONFIG_COGITOR_GARLAND_WIFI_SSID, CONFIG_COGITOR_GARLAND_WIFI_PASSWORD),
-      mqtt_client_(broker_tls_),
-      transport_(mqtt_client_, kDeviceConfig),
+      client_(tls_),
+      transport_(client_, kDeviceConfig),
       session_(transport_, kDeviceConfig, storage_),
       iot_(session_, loop_, iot_options()),
-      ota_downloader_(ota_tls_),
-      ota_(session_, loop_, ota_downloader_, ota_target_, ota_options(this)),
+      downloader_(ota_tls_),
+      ota_(session_, loop_, downloader_, ota_target_, ota_options(this)),
       leds_(led_hw_, session_),
       garland_(leds_, session_, storage_, loop_),
       metrics_(session_, loop_),
@@ -140,7 +140,7 @@ bool GarlandApp::configure_tls() noexcept
     // so the broker leaf must carry this host in its SAN either way. Sending it as SNI
     // only also puts it in the ClientHello.
     broker.sni = CONFIG_COGITOR_GARLAND_MQTT_HOST;
-    if (broker_tls_.configure(broker) != cogitor::Status::Ok) {
+    if (tls_.configure(broker) != cogitor::Status::Ok) {
         ESP_LOGE(kTag, "broker tls configure failed");
         return false;
     }
@@ -196,14 +196,14 @@ bool GarlandApp::start_extensions() noexcept
         .name = "iot",
         .role = "core",
         .soft_depends = kIotSoftDeps,
-        .ops = ExtensionOps{.ctx = this,
+        .ops = ExtensionOps{.ctx = &iot_,
                             .manifest_json = &GarlandApp::iot_manifest,
                             .start = &GarlandApp::iot_running,
                             .running = &GarlandApp::iot_running},
     };
     const ExtensionDef led_def{
         .name = "led",
-        .ops = ExtensionOps{.ctx = this,
+        .ops = ExtensionOps{.ctx = &leds_,
                             .manifest_json = &GarlandApp::led_manifest,
                             .start = &GarlandApp::led_start,
                             .stop = &GarlandApp::led_stop,
@@ -228,21 +228,6 @@ bool GarlandApp::start_extensions() noexcept
     return true;
 }
 
-bool GarlandApp::register_services() noexcept
-{
-    // A dependency mask may only name earlier slots, so the enum doubles as the
-    // registration order: leds first, garland on top of leds, the session owner
-    // iot next, then the services that publish through the session.
-    enum Slot : uint32_t { kLed = 0, kGarland = 1, kIot = 2, kMetrics = 3, kOta = 4 };
-    if (!services_.add(leds_, 0u) || !services_.add(garland_, 1u << kLed) ||
-        !services_.add(iot_, 0u) || !services_.add(metrics_, 1u << kIot) ||
-        !services_.add(ota_, 1u << kIot)) {
-        ESP_LOGE(kTag, "service registration failed");
-        return false;
-    }
-    return true;
-}
-
 void GarlandApp::run() noexcept
 {
     using cogitor::Status;
@@ -251,19 +236,19 @@ void GarlandApp::run() noexcept
         return;
     }
     seed_garland_config();
-    if (!start_extensions()) {
-        return;
-    }
     if (metrics_.add_source(heap_metrics_) != Status::Ok ||
         metrics_.add_source(wifi_) != Status::Ok) {
         ESP_LOGE(kTag, "metrics source registration failed");
         return;
     }
-    if (!register_services()) {
+    if (!start_extensions()) {
         return;
     }
-    if (!services_.bring_up()) {
-        ESP_LOGE(kTag, "service bring-up failed");
+    // Start order: LEDs first, garland on top of them, then the session services.
+    if (!leds_.init() || !leds_.start() || !garland_.init() || !garland_.start() ||
+        !iot_.init() || !iot_.start() || !metrics_.init() || !metrics_.start() ||
+        !ota_.start()) {
+        ESP_LOGE(kTag, "service startup failed");
         return;
     }
 
@@ -290,7 +275,7 @@ const char* GarlandApp::iot_manifest(void*) noexcept
 
 bool GarlandApp::iot_running(void* ctx) noexcept
 {
-    return static_cast<const GarlandApp*>(ctx)->iot_.healthy();
+    return static_cast<cogitor::app::IotService*>(ctx)->healthy();
 }
 
 const char* GarlandApp::led_manifest(void*) noexcept
@@ -300,18 +285,18 @@ const char* GarlandApp::led_manifest(void*) noexcept
 
 bool GarlandApp::led_start(void* ctx) noexcept
 {
-    return static_cast<GarlandApp*>(ctx)->leds_.start();
+    return static_cast<cogitor::garland::LedStripService*>(ctx)->start();
 }
 
 bool GarlandApp::led_stop(void* ctx) noexcept
 {
-    static_cast<GarlandApp*>(ctx)->leds_.stop();
+    static_cast<cogitor::garland::LedStripService*>(ctx)->stop();
     return true;
 }
 
 bool GarlandApp::led_running(void* ctx) noexcept
 {
-    return static_cast<const GarlandApp*>(ctx)->leds_.started();
+    return static_cast<cogitor::garland::LedStripService*>(ctx)->started();
 }
 
 const char* GarlandApp::garland_manifest(void*) noexcept
@@ -348,7 +333,7 @@ bool GarlandApp::garland_stop(void* ctx) noexcept
 
 bool GarlandApp::garland_running(void* ctx) noexcept
 {
-    return static_cast<const GarlandApp*>(ctx)->garland_.started();
+    return static_cast<GarlandApp*>(ctx)->garland_.started();
 }
 
 /// Runs once the new image is committed and its version has been reported. The

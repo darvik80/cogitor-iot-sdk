@@ -1,5 +1,5 @@
 version: "1.0.0"
-description: "Cogitor IoT SDK application layer: Service, ServiceManager, IotService, MetricsService, MotorService."
+description: "Cogitor IoT SDK application layer: Service, IotService, MetricsService, MotorService."
 dependencies:
   idf: ">=5.3"
   cogitor-core:
