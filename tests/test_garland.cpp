@@ -12,6 +12,7 @@
 #include "cogitor/garland/effects.hpp"
 #include "cogitor/garland/garland_service.hpp"
 #include "cogitor/garland/led_strip_service.hpp"
+#include "cogitor/hal/esp32.hpp"
 #include "cogitor/hal/host.hpp"
 #include "cogitor/iot/session.hpp"
 #include "fake_stream.hpp"
@@ -804,6 +805,43 @@ void test_config_parse()
     CHECK(std::string_view(cfg.tz) == std::string("a\tb\xC3\xA9"));
 }
 
+// ---- ESP32 reserved-pin table ---------------------------------------------
+
+// The port is included for its pure predicates only: the tables are chip maps,
+// so every layout is asserted here while kTargetFlashGpios picks one per build.
+void test_esp32_flash_pin_guard()
+{
+    using cogitor::hal::esp32::FlashGpios;
+    using cogitor::hal::esp32::gpio_is_flash_bound;
+
+    // ESP32-S3: 26..32 are the SPI0/1 lines, 33..37 belong to octal PSRAM.
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32S3, 25));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32S3, 26));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32S3, 32));
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32S3, 33));
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32S3Psram, 25));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32S3Psram, 26));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32S3Psram, 32));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32S3Psram, 37));
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32S3Psram, 38));
+    // Classic ESP32: flash on 6..11 plus 28..31 on flash-sized modules.
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32, 5));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32, 6));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32, 11));
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32, 12));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32, 28));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32, 31));
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32, 32));
+    // ESP32-C3: the bus sits on 11..17.
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32C3, 10));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32C3, 11));
+    CHECK(gpio_is_flash_bound(FlashGpios::Esp32C3, 17));
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32C3, 18));
+    // Pins outside the package are rejected by attach()'s own range check.
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32S3, -1));
+    CHECK(!gpio_is_flash_bound(FlashGpios::Esp32S3, 48));
+}
+
 // ---- LedStripService ------------------------------------------------------
 
 void test_led_strip_service()
@@ -951,6 +989,11 @@ void test_led_strip_service()
     CHECK(rpc_call(tr, "l2", "led_detach", "{\"gpio\":7}").code == 404);
     hw.set_attach_error(Status::IoError);
     CHECK(rpc_call(tr, "l3", "led_attach", "{\"gpio\":7,\"count\":2}").code == 500);
+    hw.set_attach_error(Status::Ok);
+    // A pin the port refuses (SPI flash/PSRAM GPIO) is a client error, not a fault.
+    hw.set_attach_error(Status::InvalidArg);
+    CHECK(rpc_call(tr, "l3b", "led_attach", "{\"gpio\":32,\"count\":2}").code == 400);
+    CHECK(!svc.attached(32));
     hw.set_attach_error(Status::Ok);
 
     // Full detach_all and stop.
@@ -1614,6 +1657,7 @@ void garland()
     test_config_default_and_json();
     test_time_helpers();
     test_config_parse();
+    test_esp32_flash_pin_guard();
     test_led_strip_service();
     test_garland_service_basic();
     test_garland_windows_and_auto();

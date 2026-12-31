@@ -311,8 +311,54 @@ private:
     bool inverted_ = false;
 };
 
+/// GPIOs hard-wired to the SPI flash / PSRAM bus. Driving one of them from RMT,
+/// PWM or plain GPIO takes the bus down while the CPU is fetching from it, which
+/// shows up as a crash or corrupted read rather than a dark strip. The map is
+/// chip-specific: the S3 moved the flash lines and puts octal PSRAM above them.
+enum class FlashGpios {
+    Esp32,        ///< GPIO6..GPIO11 (SPI0/1) and GPIO28..GPIO31 (flash on D0WDQ6)
+    Esp32S3,      ///< GPIO26..GPIO32 (SPI0/1)
+    Esp32S3Psram, ///< GPIO26..GPIO37 (flash plus PSRAM data/strobe lines)
+    Esp32C3,      ///< GPIO11..GPIO17 (SPI0/1)
+};
+
+/// Flash wiring of the target this image was built for. Host builds see Esp32;
+/// pass a layout explicitly to test another chip.
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#  if defined(CONFIG_SPIRAM)
+inline constexpr FlashGpios kTargetFlashGpios = FlashGpios::Esp32S3Psram;
+#  else
+inline constexpr FlashGpios kTargetFlashGpios = FlashGpios::Esp32S3;
+#  endif
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+inline constexpr FlashGpios kTargetFlashGpios = FlashGpios::Esp32C3;
+#else
+inline constexpr FlashGpios kTargetFlashGpios = FlashGpios::Esp32;
+#endif
+
+inline constexpr bool gpio_is_flash_bound(FlashGpios layout, int gpio) noexcept
+{
+    switch (layout) {
+    case FlashGpios::Esp32:
+        return (gpio >= 6 && gpio <= 11) || (gpio >= 28 && gpio <= 31);
+    case FlashGpios::Esp32S3:
+        return gpio >= 26 && gpio <= 32;
+    case FlashGpios::Esp32S3Psram:
+        return gpio >= 26 && gpio <= 37;
+    case FlashGpios::Esp32C3:
+        return gpio >= 11 && gpio <= 17;
+    }
+    return false;
+}
+
+inline constexpr bool gpio_is_flash_bound(int gpio) noexcept
+{
+    return gpio_is_flash_bound(kTargetFlashGpios, gpio);
+}
+
 /// WS2812-compatible addressable LED strips over ESP-IDF RMT TX channels.
 /// Each attached GPIO owns one RMT channel; frames are sent in GRB order.
+/// Attaching a flash-bound GPIO is refused with Status::InvalidArg.
 class LedStrip final : public cogitor::hal::LedStrip {
 public:
     static constexpr unsigned kMaxStrips = COGITOR_LED_MAX_STRIPS;

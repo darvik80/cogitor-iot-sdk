@@ -6,12 +6,15 @@
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_tx.h"
 #include "esp_err.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 namespace cogitor::hal::esp32 {
 
 namespace {
+
+constexpr const char* kTag = "cogitor-led";
 
 Status status_from_esp(esp_err_t err) noexcept
 {
@@ -109,6 +112,10 @@ void LedStrip::destroy(Channel& ch) noexcept
 Status LedStrip::attach(int gpio, uint16_t count)
 {
     if (gpio < 0 || count == 0 || count > kMaxPixels) {
+        return Status::InvalidArg;
+    }
+    if (gpio_is_flash_bound(gpio)) {
+        ESP_LOGW(kTag, "gpio %d drives the SPI flash/PSRAM bus; strip not attached", gpio);
         return Status::InvalidArg;
     }
     Channel* existing = find(gpio);

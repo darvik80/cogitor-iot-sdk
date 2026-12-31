@@ -483,8 +483,11 @@ int LedStripService::rpc_attach(std::string_view params, JsonWriter& resp) noexc
         return 400;
     }
     const int bri = clamp_byte(get_optional_int(params, "brightness", 0));
-    if (attach(gpio, static_cast<uint16_t>(count), static_cast<uint8_t>(bri)) !=
-        Status::Ok) {
+    const Status st = attach(gpio, static_cast<uint16_t>(count), static_cast<uint8_t>(bri));
+    if (st == Status::InvalidArg) {
+        return 400; // the port refuses this pin (SPI flash / PSRAM GPIO)
+    }
+    if (st != Status::Ok) {
         return 500;
     }
     (void)resp.begin_object();
