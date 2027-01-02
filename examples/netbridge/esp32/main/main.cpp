@@ -3,9 +3,11 @@
 #include "cogitor/app/netbridge_esp32.hpp"
 #include "cogitor/app/netbridge_metrics.hpp"
 #include "cogitor/core/loop.hpp"
+#include "cogitor/extensions/extension_service.hpp"
 #include "cogitor/hal/esp32.hpp"
 #include "cogitor/hal/mbedtls_dtls.hpp"
 #include "cogitor/hal/port.hpp"
+#include "cogitor/hal/system.hpp"
 #include "cogitor/iot/config.hpp"
 #include "cogitor/iot/transport.hpp"
 #include "esp_app_desc.h"
@@ -40,6 +42,48 @@ const cogitor::iot::DeviceConfig kDeviceConfig{
 int64_t boot_epoch_ms() noexcept
 {
     return static_cast<int64_t>(esp_timer_get_time()) / 1000;
+}
+
+/// The Extensions tab reads these manifests through the `extension` RPC. Neither name can be
+/// stopped from the panel: the cloud client is how the panel is reached, and the link carries
+/// everything above it.
+constexpr const char* kIotManifest =
+    R"json({"kind":"builtin","title":"Cogitor IoT Client","abi":2,"description":"Platform session over the transport built into the image","properties":[]})json";
+constexpr const char* kNetlinkManifest =
+    R"json({"kind":"builtin","title":"Netbridge link","abi":2,"description":"ESP32 station side of the SPI/UART bridge to the network coprocessor","properties":[]})json";
+
+/// The image carries one transport, so the panel is offered exactly that one.
+#if CONFIG_COGITOR_EXAMPLE_TRANSPORT_COAP
+constexpr const char* kTransportName = "coap";
+#else
+constexpr const char* kTransportName = "mqtt";
+#endif
+constexpr const char* const kTransportList[] = {kTransportName, nullptr};
+constexpr const char* const kIotSoftDeps[] = {kTransportName, nullptr};
+
+bool iot_running(void* ctx) noexcept
+{
+    return static_cast<cogitor::app::IotService*>(ctx)->online();
+}
+
+bool netlink_running(void* ctx) noexcept
+{
+    return static_cast<cogitor::app::NetbridgeEsp32*>(ctx)->ready();
+}
+
+bool netlink_start(void* ctx) noexcept
+{
+    return static_cast<cogitor::app::NetbridgeEsp32*>(ctx)->start();
+}
+
+const char* iot_manifest(void*) noexcept
+{
+    return kIotManifest;
+}
+
+const char* netlink_manifest(void*) noexcept
+{
+    return kNetlinkManifest;
 }
 
 } // namespace
@@ -82,8 +126,12 @@ extern "C" void app_main(void)
     app::IotServiceOptions iot_opts{};
     iot_opts.epoch_clock = &boot_epoch_ms;
     iot_opts.fw_version = esp_app_get_description()->version;
+    iot_opts.reboot = &hal::reboot;
+    extensions::ExtensionServiceOptions ext_opts{};
+    ext_opts.active_transport = kTransportName;
+    ext_opts.available_transports = kTransportList;
     static cogitor_example::NetbridgeExampleApp app(transport, loop, kDeviceConfig,
-                                                    storage, iot_opts);
+                                                    storage, iot_opts, ext_opts);
     if (!app.setup()) {
         return;
     }
@@ -91,6 +139,28 @@ extern "C" void app_main(void)
     static app::NetbridgeEsp32 netbridge;
     static app::NetbridgeMetrics netbridge_metrics(netbridge);
     if (app.metrics().add_source(netbridge_metrics) != Status::Ok) {
+        return;
+    }
+
+    const extensions::ExtensionDef netlink_def{
+        .name = "netlink",
+        .ops = extensions::ExtensionOps{.ctx = &netbridge,
+                                        .manifest_json = &netlink_manifest,
+                                        .start = &netlink_start,
+                                        .running = &netlink_running},
+    };
+    const extensions::ExtensionDef iot_def{
+        .name = "iot",
+        .role = "core",
+        .depends_on = "netlink",
+        .soft_depends = kIotSoftDeps,
+        .ops = extensions::ExtensionOps{.ctx = &app.iot(),
+                                        .manifest_json = &iot_manifest,
+                                        .start = &iot_running,
+                                        .running = &iot_running},
+    };
+    if (!app.add_extension(netlink_def) || !app.add_extension(iot_def) ||
+        !app.start_extensions()) {
         return;
     }
 

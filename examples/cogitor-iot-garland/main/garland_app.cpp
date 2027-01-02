@@ -66,6 +66,7 @@ cogitor::app::IotServiceOptions iot_options() noexcept
     opts.epoch_clock = &boot_epoch_ms;
     opts.ntp_enabled = true;
     opts.fw_version = esp_app_get_description()->version;
+    opts.reboot = &cogitor::hal::reboot;
     return opts;
 }
 

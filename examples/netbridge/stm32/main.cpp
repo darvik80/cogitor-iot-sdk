@@ -20,6 +20,7 @@
 
 #include "cogitor/app/netbridge_stm32.hpp"
 #include "cogitor/core/loop.hpp"
+#include "cogitor/extensions/extension_service.hpp"
 #include "cogitor/hal/mbedtls_tls.hpp"
 #include "cogitor/hal/port.hpp"
 #include "cogitor/hal/storage.hpp"
@@ -255,6 +256,44 @@ void publish_identity() noexcept
     }
 }
 
+/* ---- extensions tab ------------------------------------------------------- */
+
+/* Two cards in the platform's Extensions tab: the link the whole firmware rides
+ * on and the cloud client above it. Neither offers a stop - the panel is reached
+ * through that client, and dropping the link would strand a device that is not
+ * in hand. The image carries MQTT, so that is the only transport offered. */
+constexpr const char* kIotManifest =
+    R"json({"kind":"builtin","title":"Cogitor IoT Client","abi":2,"description":"MQTTS session to the Cogitor IoT platform","properties":[]})json";
+constexpr const char* kNetlinkManifest =
+    R"json({"kind":"builtin","title":"Netbridge link","abi":2,"description":"STM32 host side of the SPI/UART bridge to the network coprocessor","properties":[]})json";
+constexpr const char* const kTransportList[] = {"mqtt", nullptr};
+constexpr const char* const kIotSoftDeps[] = {"mqtt", nullptr};
+
+const char* iot_manifest(void*) noexcept
+{
+    return kIotManifest;
+}
+
+const char* netlink_manifest(void*) noexcept
+{
+    return kNetlinkManifest;
+}
+
+bool iot_running(void* ctx) noexcept
+{
+    return static_cast<app::IotService*>(ctx)->online();
+}
+
+bool netlink_running(void* ctx) noexcept
+{
+    return static_cast<app::NetbridgeStm32*>(ctx)->ready();
+}
+
+bool netlink_start(void* ctx) noexcept
+{
+    return static_cast<app::NetbridgeStm32*>(ctx)->start();
+}
+
 /* ---- platform task -------------------------------------------------------- */
 
 void app_task(void* /*arg*/)
@@ -290,9 +329,14 @@ void app_task(void* /*arg*/)
     app::IotServiceOptions iot_opts{};
     iot_opts.epoch_clock = &boot_epoch_ms;
     iot_opts.fw_version = kFwVersion;
+    iot_opts.reboot = &hal::reboot;
+
+    extensions::ExtensionServiceOptions ext_opts{};
+    ext_opts.active_transport = "mqtt";
+    ext_opts.available_transports = kTransportList;
 
     static cogitor_example::NetbridgeExampleApp example(transport, loop, kDeviceConfig,
-                                                        storage, iot_opts);
+                                                        storage, iot_opts, ext_opts);
     if (!example.setup()) {
         hal::log_write(hal::LogLevel::Error, "app", "service setup failed");
         vTaskDelete(nullptr);
@@ -322,6 +366,32 @@ void app_task(void* /*arg*/)
     static app::NetbridgeStm32 netbridge;
     g_netbridge = &netbridge;
     g_iot = &example.iot();
+
+    /* Before the service start chain: app::IotService chains the callbacks it finds, and a
+     * handler installed after start() would displace its own online work. */
+    const extensions::ExtensionDef netlink_def{
+        .name = "netlink",
+        .ops = extensions::ExtensionOps{.ctx = &netbridge,
+                                       .manifest_json = &netlink_manifest,
+                                       .start = &netlink_start,
+                                       .running = &netlink_running},
+    };
+    const extensions::ExtensionDef iot_def{
+        .name = "iot",
+        .role = "core",
+        .depends_on = "netlink",
+        .soft_depends = kIotSoftDeps,
+        .ops = extensions::ExtensionOps{.ctx = &example.iot(),
+                                       .manifest_json = &iot_manifest,
+                                       .start = &iot_running,
+                                       .running = &iot_running},
+    };
+    if (!example.add_extension(netlink_def) || !example.add_extension(iot_def) ||
+        !example.start_extensions()) {
+        hal::log_write(hal::LogLevel::Error, "app", "extension service refused");
+        vTaskDelete(nullptr);
+        return;
+    }
 
     hal::log_write(hal::LogLevel::Info, "app", "bring_up");
     const bool up = netbridge.init() && netbridge.start() && example.iot().init() &&

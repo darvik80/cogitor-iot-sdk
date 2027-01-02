@@ -278,6 +278,7 @@ target_compile_definitions(netbridge_stm32 PRIVATE
 
 target_link_libraries(netbridge_stm32 PRIVATE
     cogitor::app
+    cogitor::extensions
     cogitor::http
     cogitor::netbridge_stm32
     cogitor::port_stm32
