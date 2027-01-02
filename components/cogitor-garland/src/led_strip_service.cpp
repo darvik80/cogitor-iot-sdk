@@ -16,6 +16,67 @@ bool is_ws(char c) noexcept
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
+/// The verbs the extension card offers, in the order the manifest lists them.
+enum LedAction : int {
+    kActNone = 0,
+    kActAttach,
+    kActDetach,
+    kActFill,
+    kActClear,
+    kActCount
+};
+
+constexpr const char* kLedActionNames[kActCount] = {"none", "attach", "detach", "fill",
+                                                    "clear"};
+
+int led_action(std::string_view name) noexcept
+{
+    for (int i = 0; i < kActCount; ++i) {
+        if (name == kLedActionNames[i]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/// "RRGGBB" into three bytes, either case.
+bool parse_hex6(std::string_view s, uint8_t (&rgb)[3]) noexcept
+{
+    if (s.size() != 6) {
+        return false;
+    }
+    int acc = 0;
+    for (size_t i = 0; i < 6; ++i) {
+        const char c = s[i];
+        int digit;
+        if (c >= '0' && c <= '9') {
+            digit = c - '0';
+        } else if (c >= 'a' && c <= 'f') {
+            digit = c - 'a' + 10;
+        } else if (c >= 'A' && c <= 'F') {
+            digit = c - 'A' + 10;
+        } else {
+            return false;
+        }
+        acc = acc * 16 + digit;
+    }
+    rgb[0] = static_cast<uint8_t>(acc >> 16);
+    rgb[1] = static_cast<uint8_t>(acc >> 8);
+    rgb[2] = static_cast<uint8_t>(acc);
+    return true;
+}
+
+constexpr const char kHexDigits[] = "0123456789abcdef";
+
+void format_hex6(const uint8_t (&rgb)[3], char (&out)[7]) noexcept
+{
+    for (size_t i = 0; i < 3; ++i) {
+        out[i * 2] = kHexDigits[rgb[i] >> 4];
+        out[i * 2 + 1] = kHexDigits[rgb[i] & 0x0F];
+    }
+    out[6] = '\0';
+}
+
 std::string_view trim_ws(std::string_view s) noexcept
 {
     while (!s.empty() && is_ws(s.front())) {
@@ -151,7 +212,189 @@ int clamp_byte(int v) noexcept
 
 const char* LedStripService::manifest_json() noexcept
 {
-    return R"json({"kind":"builtin","title":"LED strips","abi":1,"description":"WS2812 attach/detach/set via RPC; owned by this applet","exports":["led_attach","led_detach","led_list","set_led"]})json";
+    return R"json({"kind":"builtin","title":"LED strips","abi":2,"description":"One WS2812 strip at a time: attach it to a GPIO, paint it, dim it, take it down","properties":[{"key":"gpio","type":"number","label":"Strip GPIO","min":0,"max":48},{"key":"attached","type":"boolean","label":"Strip attached","default":false},{"key":"count","type":"number","label":"Pixels","min":1,"max":256},{"key":"brightness","type":"number","label":"Brightness","min":0,"max":255},{"key":"color","type":"string","label":"Color (RRGGBB)","placeholder":"ff8800"},{"key":"action","type":"enum","label":"Action","values":["none","attach","detach","fill","clear"],"default":"none"}]})json";
+}
+
+extensions::ExtensionDef LedStripService::extension_def() noexcept
+{
+    return extensions::ExtensionDef{
+        .name = "led",
+        .role = "normal",
+        .ops = extensions::ExtensionOps{
+            .ctx = this,
+            .manifest_json = &LedStripService::ext_manifest,
+            .write_config = &LedStripService::ext_write_config,
+            .set_config = &LedStripService::ext_set_config,
+            .start = &LedStripService::ext_start,
+            .stop = &LedStripService::ext_stop,
+            .running = &LedStripService::ext_running,
+        },
+    };
+}
+
+const char* LedStripService::ext_manifest(void*) noexcept
+{
+    return manifest_json();
+}
+
+bool LedStripService::ext_write_config(void* ctx, JsonWriter& out) noexcept
+{
+    auto* self = static_cast<LedStripService*>(ctx);
+    const int gpio = self->panel_gpio_;
+    const Entry* entry = self->find(gpio);
+    (void)out.begin_object();
+    (void)out.key("gpio");
+    (void)out.i64(gpio);
+    (void)out.key("attached");
+    (void)out.boolean(entry != nullptr);
+    (void)out.key("count");
+    (void)out.i64(entry != nullptr ? entry->count : self->panel_count_);
+    (void)out.key("brightness");
+    (void)out.i64(entry != nullptr ? entry->brightness : self->panel_brightness_);
+    (void)out.key("color");
+    (void)out.string(std::string_view(self->panel_color_, 6));
+    (void)out.key("action");
+    (void)out.string("none");
+    (void)out.end_object();
+    return true;
+}
+
+Status LedStripService::ext_set_config(void* ctx, std::string_view config_json) noexcept
+{
+    auto* self = static_cast<LedStripService*>(ctx);
+    const JsonReader reader(config_json);
+    std::string_view raw;
+    std::string_view text;
+    char scratch[16];
+    int64_t number = 0;
+
+    int gpio = self->panel_gpio_;
+    uint16_t count = self->panel_count_;
+    uint8_t brightness = self->panel_brightness_;
+    uint8_t rgb[3] = {0, 0, 0};
+    char color[7] = {};
+    std::memcpy(color, self->panel_color_, sizeof(color));
+    bool has_brightness = false;
+    bool has_color = false;
+    int action = kActNone;
+    bool recognized = false;
+
+    if (reader.find("gpio", raw)) {
+        if (!JsonReader::as_i64(raw, number) || number < 0 || number > 48) {
+            return Status::InvalidArg;
+        }
+        gpio = static_cast<int>(number);
+        recognized = true;
+    }
+    if (reader.find("attached", raw)) {
+        // Status the device reports, not a verb: the panel has to show whether the pin is live.
+        bool flag = false;
+        if (!JsonReader::as_bool(raw, flag)) {
+            return Status::InvalidArg;
+        }
+        recognized = true;
+    }
+    if (reader.find("count", raw)) {
+        if (!JsonReader::as_i64(raw, number) || number < 1 ||
+            number > kMaxStripLength || static_cast<size_t>(number) > kMaxPixels) {
+            return Status::InvalidArg;
+        }
+        count = static_cast<uint16_t>(number);
+        recognized = true;
+    }
+    if (reader.find("brightness", raw)) {
+        if (!JsonReader::as_i64(raw, number) || number < 0 || number > 255) {
+            return Status::InvalidArg;
+        }
+        brightness = static_cast<uint8_t>(number);
+        has_brightness = true;
+        recognized = true;
+    }
+    if (reader.find("color", raw)) {
+        if (!JsonReader::as_string(raw, std::span<char>(scratch), text) ||
+            !parse_hex6(text, rgb)) {
+            return Status::InvalidArg;
+        }
+        format_hex6(rgb, color);
+        has_color = true;
+        recognized = true;
+    }
+    if (reader.find("action", raw)) {
+        if (!JsonReader::as_string(raw, std::span<char>(scratch), text)) {
+            return Status::InvalidArg;
+        }
+        action = led_action(text);
+        if (action < 0) {
+            return Status::InvalidArg;
+        }
+        recognized = true;
+    }
+    if (!recognized) {
+        return Status::InvalidArg;
+    }
+
+    // Valid as a whole: the panel keeps what it was pointed at, verb or no verb.
+    self->panel_gpio_ = gpio;
+    self->panel_count_ = count;
+    std::memcpy(self->panel_color_, color, sizeof(self->panel_color_));
+    if (!has_brightness) {
+        brightness = self->panel_brightness_;
+    }
+    self->panel_brightness_ = brightness;
+
+    switch (action) {
+    case kActAttach:
+        if (const Status st = self->attach(gpio, count, brightness); st != Status::Ok) {
+            return st; // the port refuses this pin, or the pool is full
+        }
+        if (has_color && !self->fill(gpio, rgb[0], rgb[1], rgb[2])) {
+            return Status::Unsupported;
+        }
+        break;
+    case kActDetach:
+        if (!self->detach(gpio)) {
+            return Status::Unsupported; // nothing is wired to that pin: the operator's mistake, not a fault
+        }
+        break;
+    case kActFill:
+        if (!self->fill(gpio, rgb[0], rgb[1], rgb[2])) {
+            return Status::Unsupported;
+        }
+        break;
+    case kActClear:
+        if (!self->clear(gpio)) {
+            return Status::Unsupported;
+        }
+        break;
+    default:
+        // A color on its own repaints an attached strip: the picker should not be inert.
+        if (has_color && !self->fill(gpio, rgb[0], rgb[1], rgb[2])) {
+            return Status::Unsupported;
+        }
+        break;
+    }
+
+    if (has_brightness && action != kActAttach && action != kActDetach &&
+        !self->set_brightness(gpio, brightness)) {
+        return Status::Unsupported;
+    }
+    return Status::Ok;
+}
+
+bool LedStripService::ext_start(void* ctx) noexcept
+{
+    return static_cast<LedStripService*>(ctx)->start();
+}
+
+bool LedStripService::ext_stop(void* ctx) noexcept
+{
+    static_cast<LedStripService*>(ctx)->stop();
+    return true;
+}
+
+bool LedStripService::ext_running(void* ctx) noexcept
+{
+    return static_cast<const LedStripService*>(ctx)->started();
 }
 
 LedStripService::LedStripService(hal::LedStrip& hw, iot::Session& session,

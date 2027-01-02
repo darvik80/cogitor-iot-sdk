@@ -1075,6 +1075,197 @@ void test_led_strip_service()
     CHECK_EQ_INT(rpc_call(tr, "l9", "led_list").code, 0);
 }
 
+// ---- Extension cards ------------------------------------------------------
+
+/// Renders a card's config the way `extension config-get` does, so the echo can be read as text.
+std::string card_config(const extensions::ExtensionOps& ops)
+{
+    char buf[2048];
+    JsonWriter w(std::span<char>(buf, sizeof(buf)));
+    if (!ops.write_config(ops.ctx, w)) {
+        return {};
+    }
+    const Result<size_t> written = w.finish();
+    return written ? std::string(buf, written.value()) : std::string();
+}
+
+void test_led_extension_card()
+{
+    FakeLedStrip hw;
+    FakeTransport tr;
+    TestStorage stg;
+    iot::Session session(tr, device_cfg(), stg);
+    CHECK(session.start() == Status::Ok);
+
+    LedStripService svc(hw, session);
+    const extensions::ExtensionDef ext = svc.extension_def();
+    const extensions::ExtensionOps ops = ext.ops;
+    CHECK(std::string_view(ext.name) == "led");
+    CHECK(std::string_view(ext.kind) == "builtin");
+    CHECK(std::string_view(ext.role) == "normal");
+    CHECK(ops.manifest_json != nullptr && ops.write_config != nullptr &&
+          ops.set_config != nullptr && ops.start != nullptr && ops.stop != nullptr &&
+          ops.running != nullptr);
+
+    const std::string_view manifest = ops.manifest_json(ops.ctx);
+    CHECK(manifest.find("\"title\":\"LED strips\"") != std::string_view::npos);
+    CHECK(manifest.find("\"abi\":2") != std::string_view::npos);
+    // Controls, not a method list: what the console renders is what the card acts on.
+    CHECK(manifest.find("\"key\":\"gpio\"") != std::string_view::npos);
+    CHECK(manifest.find("\"key\":\"attached\"") != std::string_view::npos);
+    CHECK(manifest.find("\"key\":\"count\"") != std::string_view::npos);
+    CHECK(manifest.find("\"key\":\"brightness\"") != std::string_view::npos);
+    CHECK(manifest.find("\"key\":\"color\"") != std::string_view::npos);
+    CHECK(manifest.find("\"values\":[\"none\",\"attach\",\"detach\",\"fill\",\"clear\"]") !=
+          std::string_view::npos);
+    CHECK(manifest.find("exports") == std::string_view::npos);
+
+    // Nothing attached yet: the panel shows the values it will start from.
+    CHECK(card_config(ops) == std::string("{\"gpio\":8,\"attached\":false,\"count\":8,\"brightness\":") +
+                                   std::to_string(COGITOR_LED_DEFAULT_BRIGHTNESS) +
+                                   ",\"color\":\"ff8800\",\"action\":\"none\"}");
+
+    // The verb runs: a strip appears on the wire in the color the panel is holding.
+    CHECK(ops.set_config(ops.ctx,
+                         R"({"gpio":16,"count":4,"brightness":200,"color":"00ff00","action":"attach"})") ==
+          Status::Ok);
+    CHECK(svc.attached(16));
+    CHECK_EQ_INT(svc.led_count(16), 4);
+    CHECK_EQ_INT(svc.brightness(16), 200);
+    const std::vector<LedPixel>* f = hw.frame(16);
+    CHECK(f != nullptr);
+    if (f != nullptr) {
+        CHECK_EQ_INT((*f)[0].r, 0);
+        CHECK_EQ_INT((*f)[0].g, 200);  // full green, scaled by the strip's brightness
+        CHECK_EQ_INT((*f)[0].b, 0);
+    }
+    // The echo is ground truth, and the momentary verb is spent.
+    CHECK(card_config(ops) ==
+          R"({"gpio":16,"attached":true,"count":4,"brightness":200,"color":"00ff00","action":"none"})");
+
+    // A color with no verb repaints an attached strip; the dimmer rides along.
+    CHECK(ops.set_config(ops.ctx, R"({"brightness":255,"color":"1234ab"})") == Status::Ok);
+    CHECK_EQ_INT(svc.brightness(16), 255);
+    f = hw.frame(16);
+    if (f != nullptr) {
+        CHECK_EQ_INT((*f)[0].r, 0x12);
+        CHECK_EQ_INT((*f)[0].g, 0x34);
+        CHECK_EQ_INT((*f)[0].b, 0xab);
+    }
+
+    CHECK(ops.set_config(ops.ctx, R"({"action":"clear"})") == Status::Ok);
+    f = hw.frame(16);
+    if (f != nullptr) {
+        CHECK_EQ_INT((*f)[0].r, 0);
+        CHECK_EQ_INT((*f)[0].g, 0);
+        CHECK_EQ_INT((*f)[0].b, 0);
+    }
+    CHECK_EQ_INT(svc.brightness(16), 255);  // clearing paints, it does not dim
+
+    // The console submits the whole form, so saving the same panel runs the same verb again.
+    const uint32_t shows_before = hw.shows_for(16);
+    CHECK(ops.set_config(ops.ctx,
+                         R"({"gpio":16,"count":4,"brightness":255,"color":"ff0000","action":"fill"})") ==
+          Status::Ok);
+    CHECK(hw.shows_for(16) > shows_before);
+    f = hw.frame(16);
+    if (f != nullptr) {
+        CHECK_EQ_INT((*f)[2].r, 255);
+        CHECK_EQ_INT((*f)[2].g, 0);
+    }
+
+    // Malformed input is a client error, and it moves nothing at all.
+    CHECK(ops.set_config(ops.ctx, "{}") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"action":"spin"})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"action":1})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"gpio":-1})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"gpio":49})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"gpio":"16"})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"count":0})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"count":257})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"brightness":256})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"color":"ff00"})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"color":"zzzzzz"})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"color":11942400})") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"gpio":33,"color":"nope"})") == Status::InvalidArg);
+    CHECK(card_config(ops) ==
+          R"({"gpio":16,"attached":true,"count":4,"brightness":255,"color":"ff0000","action":"none"})");
+    CHECK(svc.attached(33) == false);
+
+    // The status field is read, not driven: saving it back asks for nothing.
+    CHECK(ops.set_config(ops.ctx, R"({"attached":false})") == Status::Ok);
+    CHECK(card_config(ops).find("\"attached\":true") != std::string::npos);
+    CHECK(ops.set_config(ops.ctx, R"({"attached":"yes"})") == Status::InvalidArg);
+
+    // Verbs the hardware cannot answer are refused, not pretended to.
+    CHECK(ops.set_config(ops.ctx, R"({"gpio":33,"action":"fill"})") == Status::Unsupported);
+    CHECK(ops.set_config(ops.ctx, R"({"gpio":33,"brightness":10})") == Status::Unsupported);
+    CHECK(ops.set_config(ops.ctx, R"({"gpio":33,"action":"detach"})") == Status::Unsupported);
+    CHECK_EQ_INT(svc.brightness(16), 255);
+
+    // A pin the port refuses is the caller's mistake, and the card says so.
+    hw.set_attach_error(Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, R"({"gpio":32,"count":4,"action":"attach"})") ==
+          Status::InvalidArg);
+    hw.set_attach_error(Status::Ok);
+
+    // Lifecycle is the service's own: Stop takes every strip down with it.
+    CHECK(!ops.running(ops.ctx));
+    CHECK(ops.start(ops.ctx));
+    CHECK(ops.start(ops.ctx));
+    CHECK(ops.running(ops.ctx));
+    CHECK(svc.attached(16));
+    CHECK(ops.stop(ops.ctx));
+    CHECK(!ops.running(ops.ctx));
+    CHECK(!svc.attached(16));
+    CHECK_EQ_INT(svc.strip_count(), 0);
+}
+
+void test_garland_extension_card()
+{
+    FakeLedStrip hw;
+    FakeTransport tr;
+    TestStorage stg;
+    iot::Session session(tr, device_cfg(), stg);
+    CHECK(session.start() == Status::Ok);
+    Loop loop(loop_hooks());
+    test::g_fake_now = 0;
+    g_minute = 600;
+
+    GarlandServiceOptions opts{};
+    opts.minute_of_day = &minute_clock;
+    LedStripService leds(hw, session);
+    GarlandService svc(leds, session, stg, loop, opts);
+    CHECK(svc.init());
+
+    const extensions::ExtensionDef ext = svc.extension_def();
+    const extensions::ExtensionOps ops = ext.ops;
+    CHECK(std::string_view(ext.name) == "garland");
+    const std::string_view manifest = ops.manifest_json(ops.ctx);
+    CHECK(manifest.find("\"title\":\"LED garland\"") != std::string_view::npos);
+    CHECK(manifest.find("\"dependsOn\":\"led\"") != std::string_view::npos);
+    CHECK(manifest.find("\"key\":\"strips\"") != std::string_view::npos);
+
+    // The card's config is the engine's own JSON, so it starts from the stored defaults.
+    const std::string loaded = card_config(ops);
+    CHECK(loaded.find("\"mode\":\"effect\"") != std::string::npos);
+    CHECK(loaded.find("\"effect\":\"off\"") != std::string::npos);
+
+    CHECK(ops.set_config(ops.ctx, R"({"effect":"red","brightness":64})") == Status::Ok);
+    CHECK(std::string_view(svc.config().effect) == "red");
+    CHECK_EQ_INT(svc.config().brightness, 64);
+    // The whitelist answers an unknown effect with "off", not with an error: the strip is safe.
+    CHECK(ops.set_config(ops.ctx, R"({"effect":"nope"})") == Status::Ok);
+    CHECK(std::string_view(svc.config().effect) == "off");
+    CHECK(card_config(ops).find("\"effect\":\"off\"") != std::string::npos);
+
+    CHECK(ops.start(ops.ctx));
+    CHECK(ops.running(ops.ctx));
+    CHECK(ops.stop(ops.ctx));
+    CHECK(!ops.running(ops.ctx));
+    CHECK_EQ_INT(loop.active_timers(), 0);
+}
+
 // ---- GarlandService -------------------------------------------------------
 
 void test_garland_service_basic()
@@ -1659,6 +1850,8 @@ void garland()
     test_config_parse();
     test_esp32_flash_pin_guard();
     test_led_strip_service();
+    test_led_extension_card();
+    test_garland_extension_card();
     test_garland_service_basic();
     test_garland_windows_and_auto();
     test_garland_persistence_and_limits();

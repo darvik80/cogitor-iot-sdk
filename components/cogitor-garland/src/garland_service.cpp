@@ -25,6 +25,61 @@ const char* GarlandService::manifest_json() noexcept
     return R"json({"kind":"builtin","title":"LED garland","abi":2,"description":"WS2812 effects on-device (depends on led)","dependsOn":"led","properties":[{"key":"strips","type":"array","label":"Strips","max":4,"add":{"gpio":16,"length":8},"add_label":"Add strip","remove_label":"Delete strip","fields":[{"key":"gpio","type":"number","label":"GPIO","min":0},{"key":"length","type":"number","label":"LEDs","min":1,"max":256}]},{"key":"mode","type":"enum","label":"Mode","values":["effect","auto"],"default":"effect"},{"key":"effect","type":"enum","label":"Effect","default":"off","values":["off","white","warm","red","green","blue","blink","strobe","breathe","chase","comet","scanner","fill","theater","sparkle","fire","rainbow","police","christmas"]},{"key":"interval_ms","type":"number","label":"Frame interval ms","min":80,"max":5000,"default":200},{"key":"auto_ms","type":"number","label":"Auto cycle ms","min":1000,"max":3600000,"default":8000},{"key":"brightness","type":"number","label":"Brightness","min":1,"max":255,"default":32},{"key":"tz","type":"timezone","label":"Timezone","placeholder":"e.g. Europe/Moscow (empty = local)"},{"key":"quiet","type":"object","label":"Quiet hours (wraps midnight)","fields":[{"key":"enabled","type":"boolean","label":"Enabled","default":false},{"key":"from","type":"time","label":"From","default":"23:00"},{"key":"to","type":"time","label":"To","default":"07:00"},{"key":"effect","type":"enum","label":"Effect","default":"off","values":["off","warm","white","breathe"]}]},{"key":"active","type":"object","label":"Only between (night light)","fields":[{"key":"enabled","type":"boolean","label":"Enabled","default":false},{"key":"from","type":"time","label":"From","default":"18:00"},{"key":"to","type":"time","label":"To","default":"23:00"}]}]})json";
 }
 
+extensions::ExtensionDef GarlandService::extension_def() noexcept
+{
+    return extensions::ExtensionDef{
+        .name = "garland",
+        .role = "normal",
+        .depends_on = "led",
+        .ops = extensions::ExtensionOps{
+            .ctx = this,
+            .manifest_json = &GarlandService::ext_manifest,
+            .write_config = &GarlandService::ext_write_config,
+            .set_config = &GarlandService::ext_set_config,
+            .start = &GarlandService::ext_start,
+            .stop = &GarlandService::ext_stop,
+            .running = &GarlandService::ext_running,
+        },
+    };
+}
+
+const char* GarlandService::ext_manifest(void*) noexcept
+{
+    return manifest_json();
+}
+
+bool GarlandService::ext_write_config(void* ctx, JsonWriter& out) noexcept
+{
+    auto* self = static_cast<GarlandService*>(ctx);
+    const Result<size_t> written =
+        write_config(self->cfg_, std::span<char>(self->config_buf_, sizeof(self->config_buf_)));
+    if (!written) {
+        return false;
+    }
+    return out.raw(std::string_view(self->config_buf_, written.value()));
+}
+
+Status GarlandService::ext_set_config(void* ctx, std::string_view config_json) noexcept
+{
+    return static_cast<GarlandService*>(ctx)->set_config(config_json);
+}
+
+bool GarlandService::ext_start(void* ctx) noexcept
+{
+    return static_cast<GarlandService*>(ctx)->start();
+}
+
+bool GarlandService::ext_stop(void* ctx) noexcept
+{
+    static_cast<GarlandService*>(ctx)->stop();
+    return true;
+}
+
+bool GarlandService::ext_running(void* ctx) noexcept
+{
+    return static_cast<const GarlandService*>(ctx)->started();
+}
+
 GarlandService::GarlandService(LedStripService& leds, iot::Session& session,
                                hal::Storage& storage, Loop& loop,
                                const GarlandServiceOptions& opts) noexcept

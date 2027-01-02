@@ -7,6 +7,7 @@
 #include "cogitor/app/service.hpp"
 #include "cogitor/core/config.hpp"
 #include "cogitor/core/result.hpp"
+#include "cogitor/extensions/extension_service.hpp"
 #include "cogitor/hal/led_strip.hpp"
 #include "cogitor/iot/session.hpp"
 
@@ -33,6 +34,15 @@ public:
         COGITOR_LED_MAX_PIXELS > 0 ? COGITOR_LED_MAX_PIXELS : 1;
 
     static const char* manifest_json() noexcept;
+
+    /// The strip driver as the console drives it: the builtin `led` extension, whose card is a panel
+    /// for one strip. Its properties are the controls — point at a `gpio`, give it `count` pixels and
+    /// a `brightness`, pick a `color`, then name the `action` to run (attach, fill, clear, detach).
+    /// `action` is momentary and reads back as `none`; the rest of the fields echo the strip as it
+    /// really is, so a reload shows what the RPCs did too. Hand it to
+    /// extensions::ExtensionService::add(); start/stop are the service lifecycle, and stopping takes
+    /// every strip down.
+    extensions::ExtensionDef extension_def() noexcept;
 
     LedStripService(hal::LedStrip& hw, iot::Session& session,
                     const LedStripServiceOptions& opts = {}) noexcept;
@@ -86,12 +96,27 @@ private:
     int rpc_list(std::string_view params, JsonWriter& resp) noexcept;
     int rpc_set_led(std::string_view params, JsonWriter& resp) noexcept;
 
+    static const char* ext_manifest(void* ctx) noexcept;
+    static bool ext_write_config(void* ctx, JsonWriter& out) noexcept;
+    static Status ext_set_config(void* ctx, std::string_view config_json) noexcept;
+    static bool ext_start(void* ctx) noexcept;
+    static bool ext_stop(void* ctx) noexcept;
+    static bool ext_running(void* ctx) noexcept;
+
     hal::LedStrip& hw_;
     iot::Session& session_;
     LedStripServiceOptions opts_;
 
     Entry entries_[kMaxStrips]{};
     LedPixel frame_[kMaxPixels]{};
+
+    /// Where the extension card points: the strip the panel edits and what was last asked of it.
+    /// These are the form's initial values before a strip is attached, so they are the manifest
+    /// defaults the console seeds the panel with.
+    int panel_gpio_ = 8;
+    uint16_t panel_count_ = 8;
+    uint8_t panel_brightness_ = COGITOR_LED_DEFAULT_BRIGHTNESS;
+    char panel_color_[7] = "ff8800";
 
     bool initialized_ = false;
     bool started_ = false;

@@ -8,6 +8,7 @@
 #include "cogitor/core/config.hpp"
 #include "cogitor/core/loop.hpp"
 #include "cogitor/core/result.hpp"
+#include "cogitor/extensions/extension_service.hpp"
 #include "cogitor/garland/config.hpp"
 #include "cogitor/garland/led_strip_service.hpp"
 #include "cogitor/hal/storage.hpp"
@@ -32,6 +33,13 @@ public:
     static constexpr size_t kConfigMax = COGITOR_GARLAND_CONFIG_MAX;
 
     static const char* manifest_json() noexcept;
+
+    /// The engine as the console drives it: the builtin `garland` extension, whose card is the effect
+    /// panel. Its config is the engine's own JSON, so every field the console shows is a field
+    /// set_config accepts and persists — strips, mode, effect, timing, brightness, windows. Depends on
+    /// the `led` card, which owns the strips underneath. Hand it to
+    /// extensions::ExtensionService::add().
+    extensions::ExtensionDef extension_def() noexcept;
 
     GarlandService(LedStripService& leds, iot::Session& session,
                    hal::Storage& storage, Loop& loop,
@@ -66,6 +74,13 @@ private:
     bool register_rpcs() noexcept;
     int rpc_get(std::string_view params, JsonWriter& resp) noexcept;
     int rpc_set(std::string_view params, JsonWriter& resp) noexcept;
+
+    static const char* ext_manifest(void* ctx) noexcept;
+    static bool ext_write_config(void* ctx, JsonWriter& out) noexcept;
+    static Status ext_set_config(void* ctx, std::string_view config_json) noexcept;
+    static bool ext_start(void* ctx) noexcept;
+    static bool ext_stop(void* ctx) noexcept;
+    static bool ext_running(void* ctx) noexcept;
 
     LedStripService& leds_;
     iot::Session& session_;
