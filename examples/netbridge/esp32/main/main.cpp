@@ -47,8 +47,6 @@ int64_t boot_epoch_ms() noexcept
 /// The Extensions tab reads these manifests through the `extension` RPC. Neither name can be
 /// stopped from the panel: the cloud client is how the panel is reached, and the link carries
 /// everything above it.
-constexpr const char* kIotManifest =
-    R"json({"kind":"builtin","title":"Cogitor IoT Client","abi":2,"description":"Platform session over the transport built into the image","properties":[]})json";
 constexpr const char* kNetlinkManifest =
     R"json({"kind":"builtin","title":"Netbridge link","abi":2,"description":"ESP32 station side of the SPI/UART bridge to the network coprocessor","properties":[]})json";
 
@@ -61,11 +59,6 @@ constexpr const char* kTransportName = "mqtt";
 constexpr const char* const kTransportList[] = {kTransportName, nullptr};
 constexpr const char* const kIotSoftDeps[] = {kTransportName, nullptr};
 
-bool iot_running(void* ctx) noexcept
-{
-    return static_cast<cogitor::app::IotService*>(ctx)->online();
-}
-
 bool netlink_running(void* ctx) noexcept
 {
     return static_cast<cogitor::app::NetbridgeEsp32*>(ctx)->ready();
@@ -74,11 +67,6 @@ bool netlink_running(void* ctx) noexcept
 bool netlink_start(void* ctx) noexcept
 {
     return static_cast<cogitor::app::NetbridgeEsp32*>(ctx)->start();
-}
-
-const char* iot_manifest(void*) noexcept
-{
-    return kIotManifest;
 }
 
 const char* netlink_manifest(void*) noexcept
@@ -149,16 +137,11 @@ extern "C" void app_main(void)
                                         .start = &netlink_start,
                                         .running = &netlink_running},
     };
-    const extensions::ExtensionDef iot_def{
-        .name = "iot",
-        .role = "core",
-        .depends_on = "netlink",
-        .soft_depends = kIotSoftDeps,
-        .ops = extensions::ExtensionOps{.ctx = &app.iot(),
-                                        .manifest_json = &iot_manifest,
-                                        .start = &iot_running,
-                                        .running = &iot_running},
-    };
+    /* The session card is the SDK's: IotService describes itself, including the log gate and the
+     * time sync the console drives. The example only says what it depends on. */
+    extensions::ExtensionDef iot_def = app.iot().iot_extension();
+    iot_def.depends_on = "netlink";
+    iot_def.soft_depends = kIotSoftDeps;
     if (!app.add_extension(netlink_def) || !app.add_extension(iot_def) ||
         !app.start_extensions()) {
         return;

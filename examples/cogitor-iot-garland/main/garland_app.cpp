@@ -45,8 +45,6 @@ constexpr cogitor::iot::DeviceConfig kDeviceConfig{
 constexpr const char* kDefaultGarlandConfig =
     R"json({"strips":[{"gpio":16,"length":8},{"gpio":17,"length":8}],"mode":"effect","effect":"blink","interval_ms":200,"brightness":32})json";
 
-constexpr const char* kIotManifest =
-    R"json({"kind":"builtin","title":"Cogitor IoT Client","abi":2,"description":"MQTT/TLS connection to Cogitor IoT platform; uses active transport","softDepends":["mqtt"],"properties":[]})json";
 constexpr const char* const kIotSoftDeps[] = {"mqtt", nullptr};
 constexpr const char* const kAvailableTransports[] = {"mqtt", nullptr};
 
@@ -191,38 +189,15 @@ bool GarlandApp::start_extensions() noexcept
 {
     using cogitor::Status;
     using cogitor::extensions::ExtensionDef;
-    using cogitor::extensions::ExtensionOps;
 
-    const ExtensionDef iot_def{
-        .name = "iot",
-        .role = "core",
-        .soft_depends = kIotSoftDeps,
-        .ops = ExtensionOps{.ctx = &iot_,
-                            .manifest_json = &GarlandApp::iot_manifest,
-                            .start = &GarlandApp::iot_running,
-                            .running = &GarlandApp::iot_running},
-    };
-    const ExtensionDef led_def{
-        .name = "led",
-        .ops = ExtensionOps{.ctx = &leds_,
-                            .manifest_json = &GarlandApp::led_manifest,
-                            .start = &GarlandApp::led_start,
-                            .stop = &GarlandApp::led_stop,
-                            .running = &GarlandApp::led_running},
-    };
-    const ExtensionDef garland_def{
-        .name = "garland",
-        .depends_on = "led",
-        .ops = ExtensionOps{.ctx = this,
-                            .manifest_json = &GarlandApp::garland_manifest,
-                            .write_config = &GarlandApp::garland_write_config,
-                            .set_config = &GarlandApp::garland_set_config,
-                            .start = &GarlandApp::garland_start,
-                            .stop = &GarlandApp::garland_stop,
-                            .running = &GarlandApp::garland_running},
-    };
-    if (extensions_.add(iot_def) != Status::Ok || extensions_.add(led_def) != Status::Ok ||
-        extensions_.add(garland_def) != Status::Ok || !extensions_.start()) {
+    /* The session card belongs to the SDK: IotService describes the link, the log gate and the
+     * time sync itself. The example only says which transport it rides on. The strip and effect
+     * cards come from their services the same way. */
+    ExtensionDef iot_def = iot_.iot_extension();
+    iot_def.soft_depends = kIotSoftDeps;
+    if (extensions_.add(iot_def) != Status::Ok ||
+        extensions_.add(leds_.extension_def()) != Status::Ok ||
+        extensions_.add(garland_.extension_def()) != Status::Ok || !extensions_.start()) {
         ESP_LOGE(kTag, "extension service setup failed");
         return false;
     }
@@ -267,74 +242,6 @@ cogitor::app::OtaServiceOptions GarlandApp::ota_options(void* ctx) noexcept
     opts.on_installed = &GarlandApp::ota_installed;
     opts.on_installed_ctx = ctx;
     return opts;
-}
-
-const char* GarlandApp::iot_manifest(void*) noexcept
-{
-    return kIotManifest;
-}
-
-bool GarlandApp::iot_running(void* ctx) noexcept
-{
-    return static_cast<cogitor::app::IotService*>(ctx)->healthy();
-}
-
-const char* GarlandApp::led_manifest(void*) noexcept
-{
-    return cogitor::garland::LedStripService::manifest_json();
-}
-
-bool GarlandApp::led_start(void* ctx) noexcept
-{
-    return static_cast<cogitor::garland::LedStripService*>(ctx)->start();
-}
-
-bool GarlandApp::led_stop(void* ctx) noexcept
-{
-    static_cast<cogitor::garland::LedStripService*>(ctx)->stop();
-    return true;
-}
-
-bool GarlandApp::led_running(void* ctx) noexcept
-{
-    return static_cast<cogitor::garland::LedStripService*>(ctx)->started();
-}
-
-const char* GarlandApp::garland_manifest(void*) noexcept
-{
-    return cogitor::garland::GarlandService::manifest_json();
-}
-
-bool GarlandApp::garland_write_config(void* ctx, cogitor::JsonWriter& out) noexcept
-{
-    auto* self = static_cast<GarlandApp*>(ctx);
-    const cogitor::Result<size_t> written = self->garland_.config_json(
-        std::span<char>(self->garland_cfg_buf_, sizeof(self->garland_cfg_buf_)));
-    if (!written) {
-        return false;
-    }
-    return out.raw(std::string_view(self->garland_cfg_buf_, written.value()));
-}
-
-cogitor::Status GarlandApp::garland_set_config(void* ctx, std::string_view json) noexcept
-{
-    return static_cast<GarlandApp*>(ctx)->garland_.set_config(json);
-}
-
-bool GarlandApp::garland_start(void* ctx) noexcept
-{
-    return static_cast<GarlandApp*>(ctx)->garland_.start();
-}
-
-bool GarlandApp::garland_stop(void* ctx) noexcept
-{
-    static_cast<GarlandApp*>(ctx)->garland_.stop();
-    return true;
-}
-
-bool GarlandApp::garland_running(void* ctx) noexcept
-{
-    return static_cast<GarlandApp*>(ctx)->garland_.started();
 }
 
 /// Runs once the new image is committed and its version has been reported. The

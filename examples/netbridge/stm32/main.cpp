@@ -259,29 +259,17 @@ void publish_identity() noexcept
 /* ---- extensions tab ------------------------------------------------------- */
 
 /* Two cards in the platform's Extensions tab: the link the whole firmware rides
- * on and the cloud client above it. Neither offers a stop - the panel is reached
- * through that client, and dropping the link would strand a device that is not
- * in hand. The image carries MQTT, so that is the only transport offered. */
-constexpr const char* kIotManifest =
-    R"json({"kind":"builtin","title":"Cogitor IoT Client","abi":2,"description":"MQTTS session to the Cogitor IoT platform","properties":[]})json";
+ * on, and the cloud session above it, which the SDK describes for itself - log
+ * gate, verbosity floor and time sync included. The image carries MQTT, so that
+ * is the only transport offered. */
 constexpr const char* kNetlinkManifest =
     R"json({"kind":"builtin","title":"Netbridge link","abi":2,"description":"STM32 host side of the SPI/UART bridge to the network coprocessor","properties":[]})json";
 constexpr const char* const kTransportList[] = {"mqtt", nullptr};
 constexpr const char* const kIotSoftDeps[] = {"mqtt", nullptr};
 
-const char* iot_manifest(void*) noexcept
-{
-    return kIotManifest;
-}
-
 const char* netlink_manifest(void*) noexcept
 {
     return kNetlinkManifest;
-}
-
-bool iot_running(void* ctx) noexcept
-{
-    return static_cast<app::IotService*>(ctx)->online();
 }
 
 bool netlink_running(void* ctx) noexcept
@@ -376,16 +364,9 @@ void app_task(void* /*arg*/)
                                        .start = &netlink_start,
                                        .running = &netlink_running},
     };
-    const extensions::ExtensionDef iot_def{
-        .name = "iot",
-        .role = "core",
-        .depends_on = "netlink",
-        .soft_depends = kIotSoftDeps,
-        .ops = extensions::ExtensionOps{.ctx = &example.iot(),
-                                       .manifest_json = &iot_manifest,
-                                       .start = &iot_running,
-                                       .running = &iot_running},
-    };
+    extensions::ExtensionDef iot_def = example.iot().iot_extension();
+    iot_def.depends_on = "netlink";
+    iot_def.soft_depends = kIotSoftDeps;
     if (!example.add_extension(netlink_def) || !example.add_extension(iot_def) ||
         !example.start_extensions()) {
         hal::log_write(hal::LogLevel::Error, "app", "extension service refused");

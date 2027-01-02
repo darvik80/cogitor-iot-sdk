@@ -40,19 +40,6 @@ private:
 
     static cogitor::app::OtaServiceOptions ota_options(void* ctx) noexcept;
 
-    static const char* iot_manifest(void* ctx) noexcept;
-    static bool iot_running(void* ctx) noexcept;
-    static const char* led_manifest(void* ctx) noexcept;
-    static bool led_start(void* ctx) noexcept;
-    static bool led_stop(void* ctx) noexcept;
-    static bool led_running(void* ctx) noexcept;
-    static const char* garland_manifest(void* ctx) noexcept;
-    static bool garland_write_config(void* ctx, cogitor::JsonWriter& out) noexcept;
-    static cogitor::Status garland_set_config(void* ctx, std::string_view json) noexcept;
-    static bool garland_start(void* ctx) noexcept;
-    static bool garland_stop(void* ctx) noexcept;
-    static bool garland_running(void* ctx) noexcept;
-
     static void ota_installed(void* ctx) noexcept;
     void on_ota_installed() noexcept;
     void on_ntp_response(const cogitor::iot::NtpResult& result) noexcept;
