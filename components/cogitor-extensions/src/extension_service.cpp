@@ -124,10 +124,9 @@ bool ExtensionService::is_running(const Entry& entry) const noexcept
                : true;
 }
 
-void ExtensionService::write_list_item(JsonWriter& w, const Entry& entry) const noexcept
+void ExtensionService::write_card_fields(JsonWriter& w, const Entry& entry) const noexcept
 {
     const ExtensionDef& d = entry.def;
-    (void)w.begin_object();
     (void)w.key("name");
     (void)w.string(d.name);
     (void)w.key("kind");
@@ -142,6 +141,12 @@ void ExtensionService::write_list_item(JsonWriter& w, const Entry& entry) const 
     (void)w.u64(refs_of(entry));
     (void)w.key("version");
     (void)w.string(d.version != nullptr ? d.version : "1.0.0");
+    // Which lifecycle verbs this card actually answers, so the console omits the ones that would
+    // only produce an error. A card with no `running` op reads running but stays uncontrolled.
+    (void)w.key("canStart");
+    (void)w.boolean(d.ops.start != nullptr);
+    (void)w.key("canStop");
+    (void)w.boolean(d.ops.stop != nullptr);
     if (d.depends_on != nullptr && d.depends_on[0] != '\0') {
         (void)w.key("dependsOn");
         (void)w.string(d.depends_on);
@@ -154,6 +159,12 @@ void ExtensionService::write_list_item(JsonWriter& w, const Entry& entry) const 
         }
         (void)w.end_array();
     }
+}
+
+void ExtensionService::write_list_item(JsonWriter& w, const Entry& entry) const noexcept
+{
+    (void)w.begin_object();
+    write_card_fields(w, entry);
     (void)w.end_object();
 }
 
@@ -237,32 +248,7 @@ int ExtensionService::rpc_handler(std::string_view params, JsonWriter& resp) noe
     if (action == "info") {
         const ExtensionDef& d = entry->def;
         (void)resp.begin_object();
-        (void)resp.key("name");
-        (void)resp.string(d.name);
-        (void)resp.key("kind");
-        (void)resp.string(d.kind != nullptr ? d.kind : "builtin");
-        (void)resp.key("role");
-        (void)resp.string(d.role != nullptr ? d.role : "normal");
-        (void)resp.key("state");
-        (void)resp.string(state_name(is_running(*entry)));
-        (void)resp.key("ram");
-        (void)resp.u64(d.ram);
-        (void)resp.key("refs");
-        (void)resp.u64(refs_of(*entry));
-        (void)resp.key("version");
-        (void)resp.string(d.version != nullptr ? d.version : "1.0.0");
-        if (d.depends_on != nullptr && d.depends_on[0] != '\0') {
-            (void)resp.key("dependsOn");
-            (void)resp.string(d.depends_on);
-        }
-        if (d.soft_depends != nullptr) {
-            (void)resp.key("softDepends");
-            (void)resp.begin_array();
-            for (const char* const* p = d.soft_depends; *p != nullptr; ++p) {
-                (void)resp.string(*p);
-            }
-            (void)resp.end_array();
-        }
+        write_card_fields(resp, *entry);
         (void)resp.key("manifest");
         const char* manifest = d.ops.manifest_json != nullptr
                                    ? d.ops.manifest_json(d.ops.ctx)
@@ -366,11 +352,16 @@ bool ExtensionService::report_attributes() noexcept
          w.key("apps") && w.begin_object();
     for (uint8_t i = 0; ok && i < count_; ++i) {
         const ExtensionDef& d = entries_[i].def;
+        // Role and the lifecycle flags arrive here too: while the device is offline this payload
+        // is all the console has to decide which verbs the firmware would ever answer.
         ok = w.key(d.name) && w.begin_object() &&
              w.key("kind") && w.string(d.kind != nullptr ? d.kind : "builtin") &&
+             w.key("role") && w.string(d.role != nullptr ? d.role : "normal") &&
              w.key("state") && w.string(state_name(is_running(entries_[i]))) &&
              w.key("version") && w.string(d.version != nullptr ? d.version : "1.0.0") &&
              w.key("ram") && w.u64(d.ram) &&
+             w.key("canStart") && w.boolean(d.ops.start != nullptr) &&
+             w.key("canStop") && w.boolean(d.ops.stop != nullptr) &&
              w.end_object();
     }
     ok = ok && w.end_object() && w.end_object();

@@ -43,7 +43,9 @@ class ExtensionService {
 public:
     static constexpr size_t kMaxExtensions = 8;
     static constexpr size_t kMaxConfigBytes = 2048;
-    static constexpr size_t kReportBufSize = 1024;
+    /// A truncated attribute report is dropped whole, which reads as "no extensions on this
+    /// device", so the buffer is sized for kMaxExtensions full cards, not for the usual two.
+    static constexpr size_t kReportBufSize = 2048;
 
     explicit ExtensionService(iot::Session& session,
                               const ExtensionServiceOptions& opts = {}) noexcept;
@@ -76,6 +78,7 @@ private:
     const Entry* find(std::string_view name) const noexcept;
     uint8_t refs_of(const Entry& entry) const noexcept;
     bool is_running(const Entry& entry) const noexcept;
+    void write_card_fields(JsonWriter& w, const Entry& entry) const noexcept;
     void write_list_item(JsonWriter& w, const Entry& entry) const noexcept;
     bool write_config(const Entry& entry, JsonWriter& w) const noexcept;
 

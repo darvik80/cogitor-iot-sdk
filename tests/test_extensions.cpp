@@ -292,14 +292,16 @@ void test_rpc_and_reporting()
     RpcResult r = call(tr, "1", R"({"action":"list"})");
     CHECK_EQ_INT(r.code, 0);
     CHECK(contains(r.data, R"("extensions":[)"));
-    CHECK(contains(r.data, R"("name":"garland","kind":"builtin","role":"normal","state":"running","ram":1234,"refs":0,"version":"1.2.3","dependsOn":"led")"));
-    CHECK(contains(r.data, R"("name":"led","kind":"builtin","role":"normal","state":"running","ram":1234,"refs":1,"version":"1.2.3")"));
+    CHECK(contains(r.data, R"("name":"garland","kind":"builtin","role":"normal","state":"running","ram":1234,"refs":0,"version":"1.2.3","canStart":true,"canStop":true,"dependsOn":"led")"));
+    CHECK(contains(r.data, R"("name":"led","kind":"builtin","role":"normal","state":"running","ram":1234,"refs":1,"version":"1.2.3","canStart":true,"canStop":true)"));
 
     // info
     r = call(tr, "2", R"({"action":"info","name":"garland"})");
     CHECK_EQ_INT(r.code, 0);
     CHECK(contains(r.data, R"("name":"garland")"));
     CHECK(contains(r.data, R"("dependsOn":"led")"));
+    // info shares the list card fields, so the lifecycle flags arrive here too.
+    CHECK(contains(r.data, R"("canStart":true,"canStop":true)"));
     CHECK(contains(r.data, R"("manifest":{"kind":"builtin","title":"Demo")"));
     CHECK(contains(r.data, R"("config":{"effect":"off","brightness":32})"));
     CHECK(contains(r.data, R"("state":"running")"));
@@ -402,7 +404,7 @@ void test_rpc_and_reporting()
         CHECK(!report.json.empty());
         CHECK(contains(report.json, R"("features":["extensions","rpc"])"));
         CHECK(contains(report.json, R"("transport":{"active":"mqtt","available":["mqtt","coap"]})"));
-        CHECK(contains(report.json, R"("apps":{"garland":{"kind":"builtin","state":"stopped","version":"1.2.3","ram":1234}})"));
+        CHECK(contains(report.json, R"("apps":{"garland":{"kind":"builtin","role":"normal","state":"stopped","version":"1.2.3","ram":1234,"canStart":true,"canStop":true}})"));
         ext2.on_online();
         CHECK(!tr2.sent.empty());
         CHECK(tr2.sent.back().ch == iot::Channel::AttrReport);
@@ -589,6 +591,9 @@ void test_iot_extension_card()
     CHECK_EQ_INT(r.code, 0);
     CHECK(contains(r.data, "\"name\":\"iot\""));
     CHECK(contains(r.data, "\"state\":\"running\""));
+    // The session card can be brought back but never taken down: the console reads this instead
+    // of guessing from the card's name.
+    CHECK(contains(r.data, "\"canStart\":true,\"canStop\":false"));
 
     r = call(tr, "2", R"({"action":"info","name":"iot"})");
     CHECK_EQ_INT(r.code, 0);
@@ -624,7 +629,7 @@ void test_iot_extension_card()
     CHECK_EQ_INT(r.code, 0);
 
     CHECK(ext.report_attributes());
-    CHECK(contains(last_report(tr), "\"iot\":{\"kind\":\"builtin\""));
+    CHECK(contains(last_report(tr), "\"iot\":{\"kind\":\"builtin\",\"role\":\"core\",\"state\":\"running\",\"version\":\"1.0.0\",\"ram\":0,\"canStart\":true,\"canStop\":false}"));
 }
 
 } // namespace
