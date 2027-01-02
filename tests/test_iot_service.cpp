@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -971,10 +972,10 @@ void test_logs_and_metrics()
     svc.stop();
 }
 
-/// The platform's log switch: `logsEnabled` and `logLevel` arrive as desired attributes, and the
-/// device reads them back on connect, because the platform re-pushes the pair on the online
-/// transition only while logging is on or a level is set. A stored "off" arrives as no push.
-void test_log_desired_attributes()
+/// What the console drives on the session is one card: the log gate, its floor, and a momentary
+/// time sync. Nothing rides desired attributes, so a connect issues no attribute read and no echo,
+/// and a restart returns the gate to opts_.
+void test_iot_extension()
 {
     g_net_up_flag = true;
     test::g_fake_now = 0;
@@ -985,86 +986,121 @@ void test_log_desired_attributes()
     app::IotServiceOptions opts = quiet_opts();
     opts.logs_enabled = true;
     opts.metrics_interval_ms = 0;
+    opts.ntp_enabled = true;
     opts.epoch_clock = &fake_epoch;
     app::IotService svc(session, loop, opts);
     CHECK(svc.start());
     const int logs_at_connect = tr.count(iot::Channel::Logs);
+    const int reports_at_connect = tr.count(iot::Channel::AttrReport);
     CHECK_EQ_INT(logs_at_connect, 1);
     CHECK(svc.logs_enabled());
     CHECK(svc.log_level() == app::kLogInfo);
 
-    const auto* req = tr.last(iot::Channel::AttrRequest);
-    CHECK(req != nullptr);
-    if (req != nullptr) {
-        CHECK(req->json.find("\"desired\":[\"*\"]") != std::string_view::npos);
-        CHECK(req->json.find("\"reported\"") == std::string_view::npos);
-        CHECK(req->qos == iot::QoS::AtMostOnce);
+    // The console reads the device live, so the session asks for nothing on connect.
+    CHECK(tr.last(iot::Channel::AttrRequest) == nullptr);
+    CHECK_EQ_INT(tr.count(iot::Channel::AttrReport), reports_at_connect);
+
+    const extensions::ExtensionDef ext = svc.iot_extension();
+    const extensions::ExtensionOps& ops = ext.ops;
+    CHECK(std::string_view(ext.name) == "iot");
+    CHECK(std::string_view(ext.kind) == "builtin");
+    CHECK(std::string_view(ext.role) == "core");
+    CHECK(ops.manifest_json != nullptr && ops.write_config != nullptr &&
+          ops.set_config != nullptr && ops.start != nullptr && ops.running != nullptr);
+    // The card is the way in: no stop is offered, and the platform blocks the button anyway.
+    CHECK(ops.stop == nullptr);
+    const std::string_view manifest = ops.manifest_json(ops.ctx);
+    CHECK(manifest.find("\"title\":\"IoT connectivity\"") != std::string_view::npos);
+    CHECK(manifest.find("\"key\":\"logs\"") != std::string_view::npos);
+    CHECK(manifest.find("\"key\":\"level\"") != std::string_view::npos);
+    CHECK(manifest.find("\"key\":\"sync\"") != std::string_view::npos);
+    CHECK(manifest.find("\"enum\"") != std::string_view::npos);
+    CHECK(ops.running(ops.ctx));
+
+    char buf[128];
+    JsonWriter w(std::span<char>(buf, sizeof(buf)));
+    CHECK(ops.write_config(ops.ctx, w));
+    const Result<size_t> written = w.finish();
+    CHECK(written);
+    if (written) {
+        CHECK(std::string_view(buf, written.value()) ==
+              R"({"logs":true,"level":"info","sync":false})");
     }
 
-    // A frame that says nothing about logs neither moves the gate nor answers the platform.
-    const int reports = tr.count(iot::Channel::AttrReport);
-    tr.emit_message(iot::Channel::AttrUpdate, "{\"mode\":\"auto\",\"rssi\":-60}");
-    CHECK(svc.logs_enabled());
-    CHECK_EQ_INT(tr.count(iot::Channel::AttrReport), reports);
-
-    // Off: the caller still gets Ok, because a log the platform refused is not an error.
-    tr.emit_message(iot::Channel::AttrUpdate, "{\"logsEnabled\":0}");
+    // The checkbox is the switch: a dropped log still answers Ok, because the caller has nothing to
+    // do about a log the operator refused.
+    CHECK(ops.set_config(ops.ctx, R"({"logs":false,"level":"info","sync":false})") == Status::Ok);
     CHECK(!svc.logs_enabled());
     CHECK(svc.report_log("ERROR", "sensor", "dropped") == Status::Ok);
     CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect);
-    const auto* echo = tr.last(iot::Channel::AttrReport);
-    CHECK(echo != nullptr);
-    if (echo != nullptr) {
-        CHECK(echo->json == "{\"logsEnabled\":false,\"logLevel\":\"info\"}");
-    }
+    CHECK(ops.set_config(ops.ctx, R"({"logs":true,"level":"info","sync":false})") == Status::Ok);
+    CHECK(svc.logs_enabled());
+    CHECK(svc.report_log("ERROR", "sensor", "kept") == Status::Ok);
+    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect + 1);
 
     // A floor: the platform writes "WARN" for what the ESP-IDF ports log as "ERROR".
-    tr.emit_message(iot::Channel::AttrUpdate,
-                    "{\"logsEnabled\":\"true\",\"logLevel\":\"WARN\"}");
-    CHECK(svc.logs_enabled());
+    CHECK(ops.set_config(ops.ctx, "{\"level\":\"WARN\"}") == Status::Ok);
     CHECK(svc.log_level() == app::kLogWarn);
     CHECK(svc.report_log("INFO", "iot", "quiet") == Status::Ok);
-    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect);
-    CHECK(svc.report_log("ERROR", "iot", "kept") == Status::Ok);
     CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect + 1);
-    const auto* kept = tr.last(iot::Channel::Logs);
-    CHECK(kept != nullptr);
-    if (kept != nullptr) {
-        CHECK(kept->json.find("\"level\":\"ERROR\"") != std::string_view::npos);
-        CHECK(kept->json.find("\"message\":\"kept\"") != std::string_view::npos);
-    }
-    echo = tr.last(iot::Channel::AttrReport);
-    CHECK(echo != nullptr);
-    if (echo != nullptr) {
-        CHECK(echo->json == "{\"logsEnabled\":true,\"logLevel\":\"warn\"}");
+    CHECK(svc.report_log("ERROR", "iot", "loud") == Status::Ok);
+    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect + 2);
+    char floor_buf[128];
+    JsonWriter floor_w(std::span<char>(floor_buf, sizeof(floor_buf)));
+    CHECK(ops.write_config(ops.ctx, floor_w));
+    const Result<size_t> floored = floor_w.finish();
+    CHECK(floored);
+    if (floored) {
+        CHECK(std::string_view(floor_buf, floored.value()) ==
+              R"({"logs":true,"level":"warn","sync":false})");
     }
 
-    // An unknown level word leaves the floor alone rather than guessing.
-    tr.emit_message(iot::Channel::AttrUpdate, "{\"logLevel\":\"verbose\"}");
+    // A sync is a trigger, not a mode: it sends the request and reads back cleared, so the next
+    // Save arms it again. Left alone, it sends nothing.
+    const int ntp_at_floor = tr.count(iot::Channel::NtpRequest);
+    CHECK(ops.set_config(ops.ctx, "{\"sync\":true}") == Status::Ok);
+    CHECK_EQ_INT(tr.count(iot::Channel::NtpRequest), ntp_at_floor + 1);
+    CHECK(ops.set_config(ops.ctx, "{\"sync\":false}") == Status::Ok);
+    CHECK_EQ_INT(tr.count(iot::Channel::NtpRequest), ntp_at_floor + 1);
+
+    // An unknown level word, an empty object and a value of the wrong shape are rejected, and a
+    // rejected write leaves the gate exactly where it was.
+    CHECK(ops.set_config(ops.ctx, "{\"level\":\"verbose\"}") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, "{}") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, "{\"level\":3}") == Status::InvalidArg);
+    CHECK(ops.set_config(ops.ctx, "{\"sync\":\"now\"}") == Status::InvalidArg);
     CHECK(svc.log_level() == app::kLogWarn);
-    tr.emit_message(iot::Channel::AttrUpdate, "{\"logLevel\":\"trace\"}");
-    CHECK(svc.log_level() == app::kLogTrace);
-    CHECK(svc.report_log("DEBUG", "iot", "again") == Status::Ok);
-    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect + 2);
-
-    // The boot read comes back as a reply, not a push, so the desired block applies there too.
-    tr.emit_message(iot::Channel::AttrResponse,
-                    "{\"id\":\"1\",\"desired\":{\"logsEnabled\":1,\"logLevel\":\"crit\"}}");
+    CHECK_EQ_INT(tr.count(iot::Channel::NtpRequest), ntp_at_floor + 1);
+    CHECK(ops.set_config(ops.ctx, "{\"logs\":0,\"level\":\"nope\"}") == Status::InvalidArg);
     CHECK(svc.logs_enabled());
-    CHECK(svc.log_level() == app::kLogCrit);
-    CHECK(svc.report_log("WARN", "iot", "muted") == Status::Ok);
-    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect + 2);
-    CHECK(svc.report_log("CRIT", "iot", "loud") == Status::Ok);
-    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect + 3);
+    CHECK(svc.log_level() == app::kLogWarn);
 
-    // A restart runs on the configuration again until the platform says otherwise.
+    // Both state keys in one Save, which is how the form submits.
+    CHECK(ops.set_config(ops.ctx, R"({"logs":false,"level":"trace","sync":false})") == Status::Ok);
+    CHECK(!svc.logs_enabled());
+    CHECK(svc.log_level() == app::kLogTrace);
+
+    // Desired attributes are nobody's log switch any more.
+    tr.emit_message(iot::Channel::AttrUpdate,
+                    "{\"logsEnabled\":false,\"logLevel\":\"crit\"}");
+    CHECK(!svc.logs_enabled());
+    CHECK(svc.log_level() == app::kLogTrace);
+    tr.emit_message(iot::Channel::AttrResponse,
+                    "{\"id\":\"1\",\"desired\":{\"logsEnabled\":true,\"logLevel\":\"crit\"}}");
+    CHECK(svc.log_level() == app::kLogTrace);
+    CHECK_EQ_INT(tr.count(iot::Channel::AttrReport), reports_at_connect);
+
+    // Down the card goes with the session, and a time sync is not on offer without it.
     svc.stop();
-    CHECK(svc.start());
+    CHECK(!ops.running(ops.ctx));
+    CHECK(ops.set_config(ops.ctx, "{\"sync\":true}") == Status::Unsupported);
+
+    // Start is the recovery the console offers on a stopped card, and a restart runs on the
+    // configuration again; the operator reads the truth, not a mirror.
+    CHECK(ops.start(ops.ctx));
     CHECK(svc.logs_enabled());
     CHECK(svc.log_level() == app::kLogInfo);
     svc.stop();
-    tr.emit_message(iot::Channel::AttrUpdate, "{\"logsEnabled\":0}");
-    CHECK(svc.logs_enabled());
 }
 
 namespace {
@@ -1345,7 +1381,7 @@ void iot_service()
     test_ntp_sync_and_resync();
     test_ntp_validation_and_failures();
     test_logs_and_metrics();
-    test_log_desired_attributes();
+    test_iot_extension();
     test_reboot_rpc();
     test_reentrant_stop_from_callback();
     test_loop_resource_failures();

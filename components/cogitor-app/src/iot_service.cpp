@@ -201,13 +201,9 @@ bool IotService::start() noexcept
     prev_online_ = session_.on_online;
     prev_offline_ = session_.on_offline;
     prev_ntp_response_ = session_.on_ntp_response;
-    prev_attribute_update_ = session_.on_attribute_update;
-    prev_attribute_response_ = session_.on_attribute_response;
     session_.on_online = bind<&IotService::on_online>(this);
     session_.on_offline = bind<&IotService::on_offline>(this);
     session_.on_ntp_response = bind<&IotService::on_ntp_response>(this);
-    session_.on_attribute_update = bind<&IotService::on_attribute_update>(this);
-    session_.on_attribute_response = bind<&IotService::on_attribute_response>(this);
 
     started_ = true;
     timer_id_ = loop_.add_timer(opts_.poll_interval_ms, true,
@@ -217,13 +213,9 @@ bool IotService::start() noexcept
         session_.on_online = prev_online_;
         session_.on_offline = prev_offline_;
         session_.on_ntp_response = prev_ntp_response_;
-        session_.on_attribute_update = prev_attribute_update_;
-        session_.on_attribute_response = prev_attribute_response_;
         prev_online_ = {};
         prev_offline_ = {};
         prev_ntp_response_ = {};
-        prev_attribute_update_ = {};
-        prev_attribute_response_ = {};
         loop_.unsubscribe(net_up_sub_);
         loop_.unsubscribe(net_down_sub_);
         net_up_sub_ = 0;
@@ -267,13 +259,9 @@ void IotService::stop() noexcept
     session_.on_online = prev_online_;
     session_.on_offline = prev_offline_;
     session_.on_ntp_response = prev_ntp_response_;
-    session_.on_attribute_update = prev_attribute_update_;
-    session_.on_attribute_response = prev_attribute_response_;
     prev_online_ = {};
     prev_offline_ = {};
     prev_ntp_response_ = {};
-    prev_attribute_update_ = {};
-    prev_attribute_response_ = {};
 }
 
 bool IotService::healthy() const noexcept
@@ -421,8 +409,6 @@ void IotService::on_online() noexcept
     }
     ++stats_.connects;
     ntp_pending_ = false;
-    // The gate lives in report_log. After a reboot the read-back below has not landed yet, so
-    // this frame runs on the compiled floor rather than the stored one.
     (void)report_log("INFO", "iot", "online");
     if (!opts_.fw_version.empty()) {
         (void)session_.ota_version(opts_.fw_version);
@@ -433,14 +419,6 @@ void IotService::on_online() noexcept
     next_metrics_ms_ = opts_.metrics_interval_ms > 0u
                            ? now + opts_.metrics_interval_ms
                            : 0u;
-    // Read the platform's log switch back on connect, for a device that takes part in it at
-    // all: the platform re-pushes the pair on the online transition only while logging is on or a
-    // level is set, so a stored "off" arrives as no push and a rebooted device would run on its
-    // compiled default. Last in the burst and unacknowledged — the NTP request keeps its id, the
-    // read takes no in-flight slot, and losing it costs at worst one boot of stale settings.
-    if (opts_.logs_enabled) {
-        (void)session_.request_attributes(false, true, iot::QoS::AtMostOnce);
-    }
     if (prev_online_) {
         prev_online_();
     }
@@ -521,77 +499,130 @@ void IotService::on_ntp_response(const iot::NtpResult& result) noexcept
     }
 }
 
-/// The platform's log switch lives in the device attributes: `logsEnabled` gates whether
-/// anything is published at all, `logLevel` sets the floor.
-bool IotService::apply_log_attrs(std::string_view json) noexcept
+/* The controls the console owns on a node's cloud session live on one builtin card named `iot`,
+ * which is the row the platform treats as core: it blocks Stop and Restart for it, because
+ * dropping the session would also drop the way back. So they are properties rather than lifecycle
+ * buttons — `logs` opens and closes the upload, `level` moves the floor, `sync` issues one NTP
+ * request. Nothing is mirrored into desired attributes: what the operator reads back is what the
+ * device is doing, and a reboot returns the gate to opts_ instead of racing a read-back. */
+constexpr const char* kIotManifest =
+    R"json({"kind":"builtin","title":"IoT connectivity","abi":2,"description":"Cloud session of this node: log upload with a verbosity floor and an on-demand time sync","properties":[{"key":"logs","type":"boolean","label":"Upload logs","default":true},{"key":"level","type":"enum","label":"Minimum level","values":["trace","debug","info","warn","crit"],"default":"info"},{"key":"sync","type":"boolean","label":"Sync time now (NTP)","default":false}]})json";
+
+const char* IotService::iot_manifest(void*) noexcept
 {
-    const JsonReader reader{json};
+    return kIotManifest;
+}
+
+/// `sync` reads back false: it is a trigger, not a mode, and an echo of `true` would make every
+/// later Save re-arm the request.
+bool IotService::iot_write_config(void* ctx, JsonWriter& out) noexcept
+{
+    const auto* self = static_cast<const IotService*>(ctx);
+    return out.begin_object() && out.key("logs") && out.boolean(self->logs_enabled_) &&
+           out.key("level") && out.string(level_name(self->log_level_)) &&
+           out.key("sync") && out.boolean(false) && out.end_object();
+}
+
+/// Shapes are validated before anything lands, so a rejected write leaves the gate and the floor
+/// untouched. A sync the link cannot carry is refused instead of quietly dropped, which is the only
+/// way the console can tell the operator it did not happen.
+Status IotService::iot_set_config(void* ctx, std::string_view config_json) noexcept
+{
+    auto* self = static_cast<IotService*>(ctx);
+    const JsonReader reader{config_json};
     std::string_view raw;
-    bool applied = false;
+    int enabled = -1;
+    int floor = -1;
+    bool sync = false;
+    bool recognized = false;
 
-    bool enabled = false;
-    if (reader.find("logsEnabled", raw) && read_flag(raw, enabled)) {
-        logs_enabled_ = enabled;
-        applied = true;
+    if (reader.find("logs", raw)) {
+        bool value = false;
+        if (!read_flag(raw, value)) {
+            return Status::InvalidArg;
+        }
+        enabled = value ? 1 : 0;
+        recognized = true;
     }
-
     char scratch[kAttrScratch];
     std::string_view name;
-    if (reader.find("logLevel", raw) &&
-        JsonReader::as_string(raw, std::span<char>(scratch), name)) {
+    if (reader.find("level", raw)) {
         bool known = false;
+        if (!JsonReader::as_string(raw, std::span<char>(scratch), name)) {
+            return Status::InvalidArg;
+        }
         const int rank = level_rank(name, known);
-        if (known) {
-            log_level_ = rank;
-            applied = true;
+        if (!known) {
+            return Status::InvalidArg;
+        }
+        floor = rank;
+        recognized = true;
+    }
+    if (reader.find("sync", raw)) {
+        bool value = false;
+        if (!read_flag(raw, value)) {
+            return Status::InvalidArg;
+        }
+        sync = value;
+        recognized = true;
+    }
+    if (!recognized) {
+        return Status::InvalidArg;
+    }
+    if (enabled >= 0) {
+        self->logs_enabled_ = enabled != 0;
+    }
+    if (floor >= 0) {
+        self->log_level_ = floor;
+    }
+    if (sync) {
+        self->send_ntp_request(self->now_ms());
+        if (!self->ntp_pending_) {
+            return Status::Unsupported;
         }
     }
-    return applied;
+    return Status::Ok;
 }
 
-/// Echo of what is in force now. The platform compares reported against desired, so without
-/// this its UI keeps showing the switch as not yet applied on the device.
-void IotService::report_log_attrs() noexcept
+/// Start is the recovery the platform offers on a card that reads stopped: bring the service up if
+/// the application stopped it, otherwise retry the link now, past the backoff the failed attempts
+/// earned. The row flips to running once the session is actually up.
+bool IotService::iot_start(void* ctx) noexcept
 {
-    char buf[96];
-    JsonWriter w(std::span<char>(buf, sizeof(buf)));
-    if (!(w.begin_object() && w.key("logsEnabled") && w.boolean(logs_enabled_) &&
-          w.key("logLevel") && w.string(level_name(log_level_)) && w.end_object())) {
-        return;
+    auto* self = static_cast<IotService*>(ctx);
+    if (!self->started_) {
+        return self->start();
     }
-    const Result<size_t> finished = w.finish();
-    if (finished) {
-        (void)session_.attribute_report(std::string_view(buf, finished.value()));
+    if (self->online()) {
+        return true;
     }
+    if (!self->net_available_) {
+        return false;
+    }
+    self->retry_delay_ms_ = self->opts_.retry_min_ms;
+    self->attempt_connect(self->now_ms());
+    return true;
 }
 
-/// A pushed desired-attribute change. Applied ahead of any extension handler chained on the
-/// same callback, because the switch governs the very logs an extension might raise.
-void IotService::on_attribute_update(std::string_view json) noexcept
+bool IotService::iot_running(void* ctx) noexcept
 {
-    if (started_ && apply_log_attrs(json)) {
-        report_log_attrs();
-    }
-    if (prev_attribute_update_) {
-        prev_attribute_update_(json);
-    }
+    return static_cast<const IotService*>(ctx)->online();
 }
 
-/// The desired block of an attribute read carries the same switch. The platform pushes it on a
-/// change and on the online transition only while logging is on or a level is set, so a device
-/// that watched pushes alone would go back to its compiled default after a reboot.
-void IotService::on_attribute_response(std::string_view id, std::string_view json) noexcept
+extensions::ExtensionDef IotService::iot_extension() noexcept
 {
-    if (started_) {
-        std::string_view desired;
-        const JsonReader reader{json};
-        if (reader.find("desired", desired) && apply_log_attrs(desired)) {
-            report_log_attrs();
-        }
-    }
-    if (prev_attribute_response_) {
-        prev_attribute_response_(id, json);
-    }
+    return extensions::ExtensionDef{
+        .name = "iot",
+        .role = "core",
+        .ops = extensions::ExtensionOps{
+            .ctx = this,
+            .manifest_json = &IotService::iot_manifest,
+            .write_config = &IotService::iot_write_config,
+            .set_config = &IotService::iot_set_config,
+            .start = &IotService::iot_start,
+            .running = &IotService::iot_running,
+        },
+    };
 }
 
 /// The platform's `reboot` method. The reply is written first and the reset happens on a later

@@ -4,7 +4,9 @@
 #include <string_view>
 #include <vector>
 
+#include "cogitor/app/iot_service.hpp"
 #include "cogitor/core/json.hpp"
+#include "cogitor/core/loop.hpp"
 #include "cogitor/extensions/extension_service.hpp"
 #include "cogitor/hal/storage.hpp"
 #include "cogitor/iot/session.hpp"
@@ -558,6 +560,73 @@ void test_desired_attributes()
     CHECK_EQ_INT(tr.sent.size(), 0);
 }
 
+/// The session card the console drives: IotService describes itself as the builtin `iot` extension,
+/// so `config-set` moves the log gate and its floor and the card reads back through list, info,
+/// config-get and the reported apps map.
+void test_iot_extension_card()
+{
+    FakeTransport tr;
+    TestStorage storage;
+    iot::DeviceConfig cfg{};
+    cfg.host = "broker.test";
+    cfg.port = 1883;
+    cfg.product_id = "prod";
+    cfg.device_id = "dev";
+    cfg.access_token = "token";
+    iot::Session session(tr, cfg, storage);
+    Loop loop(Loop::Hooks{});
+    app::IotServiceOptions iot_opts{};
+    iot_opts.logs_enabled = true;
+    app::IotService iot_svc(session, loop, iot_opts);
+
+    extensions::ExtensionService ext(session);
+    CHECK(ext.add(iot_svc.iot_extension()) == Status::Ok);
+    CHECK(ext.start());
+    CHECK(session.start() == Status::Ok);
+    CHECK(iot_svc.start());
+
+    RpcResult r = call(tr, "1", R"({"action":"list"})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(contains(r.data, "\"name\":\"iot\""));
+    CHECK(contains(r.data, "\"state\":\"running\""));
+
+    r = call(tr, "2", R"({"action":"info","name":"iot"})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(contains(r.data, "\"title\":\"IoT connectivity\""));
+    CHECK(contains(r.data, "\"key\":\"logs\""));
+    CHECK(contains(r.data, "\"key\":\"level\""));
+    CHECK(contains(r.data, "\"config\":{\"logs\":true,\"level\":\"info\",\"sync\":false}"));
+
+    r = call(tr, "3",
+             R"({"action":"config-set","name":"iot","config":{"level":"warn"}})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(iot_svc.log_level() == app::kLogWarn);
+    r = call(tr, "4", R"({"action":"config-get","name":"iot"})");
+    CHECK(r.data == R"({"logs":true,"level":"warn","sync":false})");
+
+    // A word outside the ladder is refused instead of guessed at.
+    r = call(tr, "5",
+             R"({"action":"config-set","name":"iot","config":{"level":"verbose"}})");
+    CHECK_EQ_INT(r.code, 400);
+    CHECK(iot_svc.log_level() == app::kLogWarn);
+
+    // The checkbox closes the upload; the card itself stays running, because the session is up.
+    r = call(tr, "6", R"({"action":"config-set","name":"iot","config":{"logs":false}})");
+    CHECK_EQ_INT(r.code, 0);
+    CHECK(!iot_svc.logs_enabled());
+    r = call(tr, "7", R"({"action":"status"})");
+    CHECK(contains(r.data, "\"iot\":\"running\""));
+
+    // The core card cannot be stopped from the console, and the firmware does not pretend it can.
+    r = call(tr, "8", R"({"action":"stop","name":"iot"})");
+    CHECK_EQ_INT(r.code, 500);
+    r = call(tr, "9", R"({"action":"start","name":"iot"})");
+    CHECK_EQ_INT(r.code, 0);
+
+    CHECK(ext.report_attributes());
+    CHECK(contains(last_report(tr), "\"iot\":{\"kind\":\"builtin\""));
+}
+
 } // namespace
 
 void extensions()
@@ -565,6 +634,7 @@ void extensions()
     test_registration();
     test_rpc_and_reporting();
     test_desired_attributes();
+    test_iot_extension_card();
     test_extension_failures();
 }
 

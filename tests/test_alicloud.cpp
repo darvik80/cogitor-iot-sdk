@@ -907,8 +907,7 @@ void test_iot_integration()
         test::find_last_tx_publish(pubs, "/sys/pk1/dev1/thing/event/property/post");
     CHECK(tpub != nullptr);
     const std::string_view tbody = test::tx_payload_or_empty(tpub);
-    // One request id went to the connect-time desired-attribute read.
-    CHECK(tbody.find("\"id\":\"4\"") != std::string_view::npos);
+    CHECK(tbody.find("\"id\":\"3\"") != std::string_view::npos);
     CHECK(tbody.find("\"method\":\"thing.event.property.post\"") !=
           std::string_view::npos);
     CHECK(tbody.find("\"params\":{\"temp\":22}") != std::string_view::npos);
@@ -958,8 +957,7 @@ void test_iot_integration()
         test::find_last_tx_publish(pubs, "/sys/pk1/dev1/thing/property/desired/get");
     CHECK(areq != nullptr);
     const std::string_view abody = test::tx_payload_or_empty(areq);
-    // Id 2 went to the connect-time desired-attribute read.
-    CHECK(abody.find("\"id\":\"3\"") != std::string_view::npos);
+    CHECK(abody.find("\"id\":\"2\"") != std::string_view::npos);
     CHECK(abody.find("\"method\":\"thing.property.desired.get\"") !=
           std::string_view::npos);
     CHECK(abody.find("\"params\":[\"*\"]") != std::string_view::npos);

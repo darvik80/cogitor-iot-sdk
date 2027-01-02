@@ -6,6 +6,7 @@
 #include "cogitor/app/service.hpp"
 #include "cogitor/core/loop.hpp"
 #include "cogitor/core/result.hpp"
+#include "cogitor/extensions/extension_service.hpp"
 #include "cogitor/iot/session.hpp"
 
 namespace cogitor::app {
@@ -28,7 +29,7 @@ struct IotServiceOptions {
     uint32_t ntp_resync_ms = 10u * 60u * 1000u;
 
     bool logs_enabled = true;
-    /// Floor for a log. The platform writes it as the desired attribute `logLevel`.
+    /// Floor for a log, until the extension card moves it.
     int log_level = kLogInfo;
     uint32_t metrics_interval_ms = 60u * 1000u;
 
@@ -87,12 +88,20 @@ public:
     /// Corrected wall clock in Unix epoch ms; 0 when no epoch_clock is configured.
     int64_t now_epoch_ms() const noexcept;
 
-    /// Effective log switch: opts.logs_enabled until the platform pushes `logsEnabled`.
+    /// Effective log switch: opts.logs_enabled until the `iot` extension writes `logs`.
     bool logs_enabled() const noexcept { return logs_enabled_; }
-    /// Effective verbosity floor: opts.log_level until the platform pushes `logLevel`.
+    /// Effective verbosity floor: opts.log_level until the `iot` extension writes `level`.
     int log_level() const noexcept { return log_level_; }
     /// A `reboot` call has been answered and its reset is still owed.
     bool reboot_pending() const noexcept { return reboot_pending_; }
+
+    /// The cloud session as the platform drives it: the builtin `iot` extension, which is the card
+    /// the console treats as core (Stop and Restart are blocked there, because dropping the session
+    /// would also drop the way back). Its properties are the controls: `logs` opens and closes the
+    /// upload, `level` moves the floor, `sync` is momentary and issues one NTP request. Hand it to
+    /// extensions::ExtensionService::add(); start() re-seeds the gate from opts_, so a reboot
+    /// returns the device to its compiled defaults.
+    extensions::ExtensionDef iot_extension() noexcept;
 
     /// Publishes a log entry when the session is up and the level passes the current floor;
     /// a log the platform switched off answers Ok without publishing. Closed while offline.
@@ -108,9 +117,13 @@ private:
     void on_online() noexcept;
     void on_offline() noexcept;
     void on_ntp_response(const iot::NtpResult& result) noexcept;
-    void on_attribute_update(std::string_view json) noexcept;
-    void on_attribute_response(std::string_view id, std::string_view json) noexcept;
     int on_reboot(std::string_view params, JsonWriter& resp) noexcept;
+
+    static const char* iot_manifest(void* ctx) noexcept;
+    static bool iot_write_config(void* ctx, JsonWriter& out) noexcept;
+    static Status iot_set_config(void* ctx, std::string_view config_json) noexcept;
+    static bool iot_start(void* ctx) noexcept;
+    static bool iot_running(void* ctx) noexcept;
 
     void attempt_connect(uint32_t now) noexcept;
     void handle_net_up(uint32_t now) noexcept;
@@ -121,11 +134,6 @@ private:
     uint32_t now_ms() const noexcept;
     bool check_net_up() const noexcept;
 
-    /// Moves the log gate from a JSON body carrying `logsEnabled` and/or `logLevel`; reports
-    /// whether either was understood.
-    bool apply_log_attrs(std::string_view json) noexcept;
-    void report_log_attrs() noexcept;
-
     iot::Session& session_;
     Loop& loop_;
     IotServiceOptions opts_;
@@ -133,8 +141,6 @@ private:
     function_ref<void()> prev_online_{};
     function_ref<void()> prev_offline_{};
     function_ref<void(const iot::NtpResult&)> prev_ntp_response_{};
-    function_ref<void(std::string_view)> prev_attribute_update_{};
-    function_ref<void(std::string_view, std::string_view)> prev_attribute_response_{};
 
     TimerId timer_id_ = 0;
     SubId net_up_sub_ = 0;
