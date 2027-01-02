@@ -706,7 +706,8 @@ void test_iot_integration()
     pubs = test::parse_tx_publishes(s);
     const test::TxPublish* areq = test::find_last_tx_publish(pubs, "v1/me/a/req");
     CHECK(areq != nullptr);
-    CHECK(test::tx_payload_or_empty(areq).find("\"id\":\"2\"") !=
+    // Id 2 was spent on the desired-attribute read IotService sends when the session comes up.
+    CHECK(test::tx_payload_or_empty(areq).find("\"id\":\"3\"") !=
           std::string_view::npos);
     CHECK(test::tx_payload_or_empty(areq).find("\"reported\":[\"*\"]") !=
           std::string_view::npos);

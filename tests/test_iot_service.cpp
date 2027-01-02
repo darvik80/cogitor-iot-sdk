@@ -971,6 +971,264 @@ void test_logs_and_metrics()
     svc.stop();
 }
 
+/// The platform's log switch: `logsEnabled` and `logLevel` arrive as desired attributes, and the
+/// device reads them back on connect, because the platform re-pushes the pair on the online
+/// transition only while logging is on or a level is set. A stored "off" arrives as no push.
+void test_log_desired_attributes()
+{
+    g_net_up_flag = true;
+    test::g_fake_now = 0;
+    Loop loop(loop_hooks());
+    FakeIotTransport tr;
+    FakeStorage st;
+    iot::Session session(tr, device_cfg(), st);
+    app::IotServiceOptions opts = quiet_opts();
+    opts.logs_enabled = true;
+    opts.metrics_interval_ms = 0;
+    opts.epoch_clock = &fake_epoch;
+    app::IotService svc(session, loop, opts);
+    CHECK(svc.start());
+    const int logs_at_connect = tr.count(iot::Channel::Logs);
+    CHECK_EQ_INT(logs_at_connect, 1);
+    CHECK(svc.logs_enabled());
+    CHECK(svc.log_level() == app::kLogInfo);
+
+    const auto* req = tr.last(iot::Channel::AttrRequest);
+    CHECK(req != nullptr);
+    if (req != nullptr) {
+        CHECK(req->json.find("\"desired\":[\"*\"]") != std::string_view::npos);
+        CHECK(req->json.find("\"reported\"") == std::string_view::npos);
+        CHECK(req->qos == iot::QoS::AtMostOnce);
+    }
+
+    // A frame that says nothing about logs neither moves the gate nor answers the platform.
+    const int reports = tr.count(iot::Channel::AttrReport);
+    tr.emit_message(iot::Channel::AttrUpdate, "{\"mode\":\"auto\",\"rssi\":-60}");
+    CHECK(svc.logs_enabled());
+    CHECK_EQ_INT(tr.count(iot::Channel::AttrReport), reports);
+
+    // Off: the caller still gets Ok, because a log the platform refused is not an error.
+    tr.emit_message(iot::Channel::AttrUpdate, "{\"logsEnabled\":0}");
+    CHECK(!svc.logs_enabled());
+    CHECK(svc.report_log("ERROR", "sensor", "dropped") == Status::Ok);
+    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect);
+    const auto* echo = tr.last(iot::Channel::AttrReport);
+    CHECK(echo != nullptr);
+    if (echo != nullptr) {
+        CHECK(echo->json == "{\"logsEnabled\":false,\"logLevel\":\"info\"}");
+    }
+
+    // A floor: the platform writes "WARN" for what the ESP-IDF ports log as "ERROR".
+    tr.emit_message(iot::Channel::AttrUpdate,
+                    "{\"logsEnabled\":\"true\",\"logLevel\":\"WARN\"}");
+    CHECK(svc.logs_enabled());
+    CHECK(svc.log_level() == app::kLogWarn);
+    CHECK(svc.report_log("INFO", "iot", "quiet") == Status::Ok);
+    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect);
+    CHECK(svc.report_log("ERROR", "iot", "kept") == Status::Ok);
+    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect + 1);
+    const auto* kept = tr.last(iot::Channel::Logs);
+    CHECK(kept != nullptr);
+    if (kept != nullptr) {
+        CHECK(kept->json.find("\"level\":\"ERROR\"") != std::string_view::npos);
+        CHECK(kept->json.find("\"message\":\"kept\"") != std::string_view::npos);
+    }
+    echo = tr.last(iot::Channel::AttrReport);
+    CHECK(echo != nullptr);
+    if (echo != nullptr) {
+        CHECK(echo->json == "{\"logsEnabled\":true,\"logLevel\":\"warn\"}");
+    }
+
+    // An unknown level word leaves the floor alone rather than guessing.
+    tr.emit_message(iot::Channel::AttrUpdate, "{\"logLevel\":\"verbose\"}");
+    CHECK(svc.log_level() == app::kLogWarn);
+    tr.emit_message(iot::Channel::AttrUpdate, "{\"logLevel\":\"trace\"}");
+    CHECK(svc.log_level() == app::kLogTrace);
+    CHECK(svc.report_log("DEBUG", "iot", "again") == Status::Ok);
+    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect + 2);
+
+    // The boot read comes back as a reply, not a push, so the desired block applies there too.
+    tr.emit_message(iot::Channel::AttrResponse,
+                    "{\"id\":\"1\",\"desired\":{\"logsEnabled\":1,\"logLevel\":\"crit\"}}");
+    CHECK(svc.logs_enabled());
+    CHECK(svc.log_level() == app::kLogCrit);
+    CHECK(svc.report_log("WARN", "iot", "muted") == Status::Ok);
+    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect + 2);
+    CHECK(svc.report_log("CRIT", "iot", "loud") == Status::Ok);
+    CHECK_EQ_INT(tr.count(iot::Channel::Logs), logs_at_connect + 3);
+
+    // A restart runs on the configuration again until the platform says otherwise.
+    svc.stop();
+    CHECK(svc.start());
+    CHECK(svc.logs_enabled());
+    CHECK(svc.log_level() == app::kLogInfo);
+    svc.stop();
+    tr.emit_message(iot::Channel::AttrUpdate, "{\"logsEnabled\":0}");
+    CHECK(svc.logs_enabled());
+}
+
+namespace {
+
+int g_reboot_calls = 0;
+uint32_t g_reboot_delay_arg = 0;
+
+void record_reboot(uint32_t delay_ms) noexcept
+{
+    ++g_reboot_calls;
+    g_reboot_delay_arg = delay_ms;
+}
+
+int hold_reboot(std::string_view, JsonWriter& w) noexcept
+{
+    return w.begin_object() && w.key("held") && w.boolean(true) && w.end_object() ? 0 : 1;
+}
+
+} // namespace
+
+/// The platform's `reboot` method: the answer leaves the socket before the reset, the delay is
+/// the caller's clamped to what a flushed reply can still fit into, and the method stays
+/// unclaimed for the application while the option is null.
+void test_reboot_rpc()
+{
+    g_net_up_flag = true;
+    test::g_fake_now = 0;
+    g_reboot_calls = 0;
+    g_reboot_delay_arg = 0;
+    Loop loop(loop_hooks());
+    FakeIotTransport tr;
+    FakeStorage st;
+    iot::Session session(tr, device_cfg(), st);
+    app::IotServiceOptions opts = quiet_opts();
+    opts.poll_interval_ms = 1;
+    opts.reboot = &record_reboot;
+    opts.reboot_delay_ms = 700;
+    app::IotService svc(session, loop, opts);
+    CHECK(svc.start());
+
+    // The method is part of the catalog the platform's RPC console reads.
+    tr.emit_message(iot::Channel::RpcRequest,
+                    R"({"id":"1","method":"rpc-list","params":{}})");
+    const auto* catalog = tr.last(iot::Channel::RpcResponse);
+    CHECK(catalog != nullptr);
+    if (catalog != nullptr) {
+        CHECK(catalog->json.find("\"reboot\"") != std::string_view::npos);
+    }
+
+    // Answered first, reset on a later tick: a chip that is already down never flushes the
+    // socket it replied with.
+    tr.emit_message(iot::Channel::RpcRequest,
+                    R"({"id":"2","method":"reboot","params":{"delayMs":25}})");
+    const auto* ack = tr.last(iot::Channel::RpcResponse);
+    CHECK(ack != nullptr);
+    if (ack != nullptr) {
+        CHECK(ack->json.find("\"id\":\"2\"") != std::string_view::npos);
+        CHECK(ack->json.find("\"code\":0") != std::string_view::npos);
+        CHECK(ack->json.find("\"delayMs\":25") != std::string_view::npos);
+    }
+    CHECK(svc.reboot_pending());
+    advance(loop, 24);
+    CHECK_EQ_INT(g_reboot_calls, 0);
+    advance(loop, 25);
+    CHECK_EQ_INT(g_reboot_calls, 1);
+    CHECK_EQ_INT(g_reboot_delay_arg, 0);
+    CHECK(!svc.reboot_pending());
+
+    // Without delayMs the configured default applies.
+    tr.emit_message(iot::Channel::RpcRequest,
+                    R"({"id":"3","method":"reboot","params":{}})");
+    CHECK(svc.reboot_pending());
+    advance(loop, 724);
+    CHECK_EQ_INT(g_reboot_calls, 1);
+    advance(loop, 725);
+    CHECK_EQ_INT(g_reboot_calls, 2);
+
+    // A negative delay cannot push the reset into the past, and an oversized one cannot hold it
+    // off forever: the accepted window is what the caller is told and what the tick runs.
+    tr.emit_message(iot::Channel::RpcRequest,
+                    R"({"id":"4","method":"reboot","params":{"delayMs":-5}})");
+    CHECK(svc.reboot_pending());
+    advance(loop, 726);
+    CHECK_EQ_INT(g_reboot_calls, 3);
+
+    tr.emit_message(iot::Channel::RpcRequest,
+                    R"({"id":"5","method":"reboot","params":{"delayMs":99999999}})");
+    CHECK(svc.reboot_pending());
+    advance(loop, 3600725);
+    CHECK_EQ_INT(g_reboot_calls, 3);
+    advance(loop, 3600726);
+    CHECK_EQ_INT(g_reboot_calls, 4);
+
+    // A link that drops while the reset is owed does not strand it: the reply left the socket
+    // with the handler, and the tick runs the reset ahead of the link checks.
+    tr.emit_message(iot::Channel::RpcRequest,
+                    R"({"id":"6","method":"reboot","params":{"delayMs":50}})");
+    g_net_up_flag = false;
+    advance(loop, 3600776);
+    CHECK_EQ_INT(g_reboot_calls, 5);
+    CHECK(!svc.reboot_pending());
+    CHECK(!svc.net_available());
+
+    // A stop cancels the debt, and a restart keeps the method claimed once: the session never
+    // drops an RPC entry, so a second registration would fail the start outright.
+    g_net_up_flag = true;
+    advance(loop, 3600786);
+    CHECK(svc.net_available());
+    tr.emit_message(iot::Channel::RpcRequest,
+                    R"({"id":"7","method":"reboot","params":{"delayMs":400}})");
+    CHECK(svc.reboot_pending());
+    svc.stop();
+    CHECK(!svc.reboot_pending());
+    CHECK(svc.start());
+    advance(loop, 3601201);
+    CHECK_EQ_INT(g_reboot_calls, 5);
+    tr.emit_message(iot::Channel::RpcRequest,
+                    R"({"id":"8","method":"reboot","params":{"delayMs":10}})");
+    advance(loop, 3601211);
+    CHECK_EQ_INT(g_reboot_calls, 6);
+
+    // The method outlives the service on the session, so a stopped service answers without
+    // resetting.
+    svc.stop();
+    CHECK(session.start() == Status::Ok);
+    const int refused = tr.count(iot::Channel::RpcResponse);
+    tr.emit_message(iot::Channel::RpcRequest,
+                    R"({"id":"9","method":"reboot","params":{"delayMs":1}})");
+    CHECK_EQ_INT(tr.count(iot::Channel::RpcResponse), refused + 1);
+    const auto* off = tr.last(iot::Channel::RpcResponse);
+    CHECK(off != nullptr);
+    if (off != nullptr) {
+        CHECK(off->json.find("\"code\":500") != std::string_view::npos);
+    }
+    CHECK(!svc.reboot_pending());
+    CHECK_EQ_INT(g_reboot_calls, 6);
+    session.stop();
+
+    // Without the option the name is left free for the application's own handler.
+    FakeIotTransport tr2;
+    iot::Session session2(tr2, device_cfg(), st);
+    app::IotService plain(session2, loop, quiet_opts());
+    CHECK(plain.start());
+    tr2.emit_message(iot::Channel::RpcRequest,
+                     R"({"id":"1","method":"rpc-list","params":{}})");
+    const auto* plain_catalog = tr2.last(iot::Channel::RpcResponse);
+    CHECK(plain_catalog != nullptr);
+    if (plain_catalog != nullptr) {
+        CHECK(plain_catalog->json.find("\"reboot\"") == std::string_view::npos);
+    }
+    const int before = tr2.count(iot::Channel::RpcResponse);
+    CHECK(session2.register_rpc("reboot", &hold_reboot) == Status::Ok);
+    tr2.emit_message(iot::Channel::RpcRequest,
+                     R"({"id":"2","method":"reboot","params":{}})");
+    CHECK_EQ_INT(tr2.count(iot::Channel::RpcResponse), before + 1);
+    const auto* held = tr2.last(iot::Channel::RpcResponse);
+    CHECK(held != nullptr);
+    if (held != nullptr) {
+        CHECK(held->json.find("\"held\":true") != std::string_view::npos);
+    }
+    CHECK_EQ_INT(g_reboot_calls, 6);
+    plain.stop();
+}
+
 void test_reentrant_stop_from_callback()
 {
     g_net_up_flag = true;
@@ -1087,6 +1345,8 @@ void iot_service()
     test_ntp_sync_and_resync();
     test_ntp_validation_and_failures();
     test_logs_and_metrics();
+    test_log_desired_attributes();
+    test_reboot_rpc();
     test_reentrant_stop_from_callback();
     test_loop_resource_failures();
 }
