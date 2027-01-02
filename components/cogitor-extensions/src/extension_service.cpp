@@ -217,6 +217,14 @@ int ExtensionService::rpc_handler(std::string_view params, JsonWriter& resp) noe
         return 0;
     }
 
+    /* The platform's dynamic-extension actions: a package store, a chunk sink and an ABI loader.
+     * A builtin image has none of them, so say "cannot" rather than "no such extension" and let
+     * the console report an unsupported device instead of a mistyped name. */
+    if (action == "create" || action == "remove" || action.starts_with("install") ||
+        action.starts_with("source")) {
+        return 501;
+    }
+
     std::string_view name;
     if (!read_string(rd, "name", std::span<char>(name_buf, sizeof(name_buf)), name)) {
         return 400;

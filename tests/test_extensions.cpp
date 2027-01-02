@@ -332,6 +332,17 @@ void test_rpc_and_reporting()
     r = call(tr, "12", R"({"action":"config-set","name":"garland","config":{"x":"})");
     CHECK_EQ_INT(r.code, 400);
 
+    // Dynamic extensions need a package store this image does not have. That is a different
+    // answer from "no such name", and the console should not read it as a typo.
+    r = call(tr, "13", R"({"action":"install-begin","name":"lua"})");
+    CHECK_EQ_INT(r.code, 501);
+    r = call(tr, "14", R"({"action":"source-get","name":"lua"})");
+    CHECK_EQ_INT(r.code, 501);
+    r = call(tr, "15", R"({"action":"remove","name":"lua"})");
+    CHECK_EQ_INT(r.code, 501);
+    r = call(tr, "16", R"({"action":"create"})");
+    CHECK_EQ_INT(r.code, 501);
+
     // start/stop/restart lifecycle
     CHECK(led_model.running);
     r = call(tr, "13", R"({"action":"stop","name":"led"})");
